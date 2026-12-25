@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.2
+// @version      2.34.1.3
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -22797,6 +22797,7 @@ const isAllowUnequipMega=()=>Boolean(typeof getAllowUnequipMega==="function"?get
 injectStyles(documentRef,UI_FONT_FAMILY)
 
 const core=sharedMods.team_rec_core
+const gameInfo=initOptions.gameInfo||(typeof PKC_CORE_DATA_AND_SNAPSHOT!=="undefined"?PKC_CORE_DATA_AND_SNAPSHOT:null)
 const bridge=createWorkerBridge({win:targetWindow,workerSource,packJson,sharedMods})
 
 const SEARCH_DEPTH_STORAGE_KEY="pkc_team_rec_search_depth_v1"
@@ -22927,7 +22928,7 @@ growthUseResources=targetWindow.localStorage?.getItem?.(GROWTH_RESOURCE_STORAGE_
 }catch{}
 function growthShopRegion(saveState){
 try{
-return helperShared?.resolveShopState?.(saveState)?.shopReg||"kanto"
+return gameInfo?.resolveShopState?.(saveState)?.shopReg||"kanto"
 }catch{
 return"kanto"
 }
@@ -22963,12 +22964,16 @@ return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}
 return{}
 }
 }
+function bestStoreKey(slotState,strategy){
+const m=/^screen:mz:(\d+):(\d+)$/.exec(String(slotState.stageKey||""))
+return`${m?`evt:${JSON.stringify({mode:"mega_zone",zoneId:Number(m[1]),tier:Number(m[2])})}`:slotState.stageKey}|${strategy}`
+}
 function bestFlags(slotState){
 const grows=slotState?.allowLevelUp||slotState?.allowRankUp
 return`${slotState?.allowLevelUp?"l1":"l0"}${slotState?.allowRankUp?"r1":"r0"}${grows&&growthUseResources?"s":""}`
 }
 function getSeedTeams(kind,slotState,strategy){
-const rec=readBestStore()[`${slotState.stageKey}|${strategy}`]||{}
+const rec=readBestStore()[bestStoreKey(slotState,strategy)]||{}
 const out=[]
 const add=uids=>{
 if(!Array.isArray(uids)||!uids.length)return
@@ -22990,7 +22995,7 @@ const uids=team.map(m=>String(m?.uid||"")).filter(Boolean)
 if(uids.length!==team.length)return
 try{
 const store=readBestStore()
-const key=`${slotState.stageKey}|${strategy}`
+const key=bestStoreKey(slotState,strategy)
 store[key]={...(store[key]||{}),[bestFlags(slotState)]:uids,t:Date.now()}
 const keys=Object.keys(store)
 if(keys.length>80){
@@ -23001,13 +23006,14 @@ targetWindow.localStorage?.setItem?.(BEST_TEAM_STORAGE_KEY,JSON.stringify(store)
 }catch{}
 }
 
-function makeCacheKey(slotState,depth,strategy){
+function makeCacheKey(slotState,depth,strategy,stageKey=slotState?.stageKey){
+const prepFlag=slotState===stateMap.screen&&String(stageKey||"").startsWith("screen:mz:")?`::${stageKey}::fl=${lendOffersSig({mode:"mega_zone"})}`:""
 const unequipFlag=isAllowUnequipMega()?"u1":"u0"
 const levelFlag=slotState?.allowLevelUp?"l1":"l0"
 const rankFlag=slotState?.allowRankUp?"r1":"r0"
 const isShinyRaidEvt=slotState===stateMap.evt&&currentEvtSpec?.mode==="raid"&&currentEvtSpec?.subMode!=="fete15"
 const raidFlag=isShinyRaidEvt?`::rb=${raidBorrowMode}:fc=${readLiveFriendOffers().length}`:""
-return`${depth==="deep"?"deep":"standard"}::${strategy}::${unequipFlag}::${levelFlag}:${rankFlag}${raidFlag}::n${readIsNightFlag()?1:0}${slotState?.allowLevelUp||slotState?.allowRankUp?`::${growthResourceSig()}`:""}${slotState===stateMap.evt?`::fl=${lendOffersSig(currentEvtSpec)}`:""}`
+return`${depth==="deep"?"deep":"standard"}${prepFlag}::${strategy}::${unequipFlag}::${levelFlag}:${rankFlag}${raidFlag}::n${readIsNightFlag()?1:0}${slotState?.allowLevelUp||slotState?.allowRankUp?`::${growthResourceSig()}`:""}${slotState===stateMap.evt?`::fl=${lendOffersSig(currentEvtSpec)}`:""}`
 }
 
 function buildRaidBorrowControlHtml(idPrefix,hiddenAttr=""){
@@ -23064,6 +23070,7 @@ return`<label class="pkc-tr-chk" data-tr-growth-wrap="lv"${hiddenAttr?` ${hidden
 function syncGrowthControls(kind,panel,hidden){
 if(!panel)return
 if(kind==="evt")syncLendControl(panel,currentEvtSpec)
+else if(kind==="screen")syncLendControl(panel,!screenCollapsed&&isMegaPrep(selectedStorySpec)?selectedStorySpec:null)
 const slotState=stateMap[kind]
 const levelWrap=panel.querySelector('[data-tr-growth-wrap="lv"]')
 const rankWrap=panel.querySelector('[data-tr-growth-wrap="rk"]')
@@ -23094,6 +23101,10 @@ allowFriendLent=Boolean(ev.target.checked)
 try{
 targetWindow.localStorage?.setItem?.(LEND_ALLOW_STORAGE_KEY,allowFriendLent?"1":"0")
 }catch{}
+if(kind==="screen"){
+if(isMegaPrep(selectedStorySpec))runRecommendation("screen",selectedStorySpec,screenSearchDepth)
+return
+}
 if(LEND_MODES.has(currentEvtSpec?.mode))runRecommendation("evt",currentEvtSpec,evtSearchDepth)
 })
 for(const checkbox of panel.querySelectorAll("[data-tr-growth]")){
@@ -23135,6 +23146,11 @@ return`evt:${JSON.stringify(spec)}`
 
 function resetStageStrategyState(slotState,nextKey=""){
 if(!slotState)return
+const bossOf=k=>/^screen:mz:(\d+):/.exec(String(k||""))?.[1]||""
+if(bossOf(nextKey)&&bossOf(nextKey)===bossOf(slotState.stageKey)){
+slotState.stageKey=nextKey
+return
+}
 slotState.strategy="stable"
 slotState.stageKey=nextKey
 slotState.cache?.clear?.()
@@ -24329,14 +24345,153 @@ fragment.appendChild(optGroup)
 selectElement.replaceChildren(fragment)
 }
 
+// 周二超级团体战：首领取游戏自己公布的当日文件，提前配好「第一级」和「✦异色」两档
+const MEGA_PREP_TIERS=[[1,"第一级"],[6,"✦异色"]]
+let megaPickOpen=false
+let megaSchedMemo={raw:null,minute:-1,list:[]}
+function readMegaSchedule(){
+let raw=""
+try{
+raw=targetWindow.localStorage?.getItem?.("pokecatch.dayfile")||""
+}catch{}
+const nowMs=Date.now()
+const minute=Math.floor(nowMs / 60000)
+if(megaSchedMemo.raw===raw&&megaSchedMemo.minute===minute)return megaSchedMemo.list
+const list=[]
+try{
+const file=raw?JSON.parse(raw):null
+const known=new Map()
+for(const entry of[file?.mega,file?.megaNext]){
+const boss=Math.trunc(Number(entry?.boss)||0)
+if(entry?.week&&(catalog.mz||[]).some(z=>z.z===boss))known.set(String(entry.week),boss)
+}
+for(const w of(gameInfo?.resolveTuesdayRaidSchedule?.(nowMs,null)?.windows||[]).slice(0,2)){
+list.push({start:w.start,end:w.end,week:w.weekKey,live:w.start<=nowMs,boss:known.get(w.weekKey)||0})
+}
+}catch{}
+megaSchedMemo={raw,minute,list}
+return list
+}
+function megaSchedSig(){
+return readMegaSchedule().map(w=>`${w.week}:${w.boss}:${w.live?1:0}`).join(",")
+}
+function pickMegaWindow(){
+const known=readMegaSchedule().filter(w=>w.boss)
+return known.find(w=>!w.live)||known[0]||null
+}
+function isMegaPrep(spec){
+return spec?.mode==="mega_zone"&&spec.prep===true
+}
+function makeMegaPrepSpec(zoneId,tier){
+return{mode:"mega_zone",zoneId:Number(zoneId),tier:Number(tier)===6?6:1,prep:true}
+}
+function fmtLocalPoint(ms){
+const d=new Date(ms)
+const two=n=>String(n).padStart(2,"0")
+return`${d.getMonth() + 1}/${d.getDate()} 周${"日一二三四五六"[d.getDay()]} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+// 提前配队时，还在地下探险的宝可梦到时候已经回来了，一起算进去
+function savePrepView(saveState){
+const slots=Array.isArray(saveState?.under?.slots)?saveState.under.slots:[]
+const mons=Array.isArray(saveState?.mons)?saveState.mons.slice():[]
+const seen=new Set(mons.map(m=>String(m?.uid||"")))
+for(const slot of slots){
+for(const m of Array.isArray(slot?.mons)?slot.mons:[]){
+const uid=String(m?.uid||"")
+if(!uid||m.lent||uid.startsWith("f:")||seen.has(uid))continue
+seen.add(uid)
+mons.push(m)
+}
+}
+return{...saveState,mons,under:{...(saveState?.under||{}),slots:[]}}
+}
+function syncMegaOptions(selectElement,spec){
+if(!selectElement)return
+const known=readMegaSchedule().filter(w=>w.boss)
+const zones=known.map(w=>[w.boss,w.live?"进行中":"下一场"])
+if(isMegaPrep(spec)&&!zones.some(z=>z[0]===spec.zoneId))zones.push([spec.zoneId,"自选"])
+const signature=zones.map(z=>z.join(":")).join("|")
+if(selectElement.dataset.megaSig===signature)return
+selectElement.dataset.megaSig=signature
+selectElement.querySelector("optgroup[data-mega-prep]")?.remove()
+if(!zones.length)return
+const group=documentRef.createElement("optgroup")
+group.label="周二超级团体战"
+group.dataset.megaPrep="1"
+for(const[zoneId,tag]of zones){
+for(const[tier,tierText]of MEGA_PREP_TIERS){
+const option=documentRef.createElement("option")
+option.value=`mz:${zoneId}:${tier}`
+option.textContent=`${tag} · ${monName(zoneId)} · ${tierText}`
+group.appendChild(option)
+}
+}
+selectElement.prepend(group)
+}
+function selectMegaPrep(zoneId,tier){
+megaPickOpen=false
+userOverrodeStory=true
+selectedStorySpec=makeMegaPrepSpec(zoneId,tier)
+if(screenCollapsed){
+screenNeedsCompute=true
+screenBansDirty=false
+documentRef.getElementById("pkc-tr-story-fold")?.click?.()
+return
+}
+runRecommendation("screen",selectedStorySpec,screenSearchDepth)
+}
+function syncMegaBar(panel){
+const bar=panel?.querySelector?.("#pkc-tr-story-mzbar")
+if(!bar)return
+const spec=selectedStorySpec
+const picking=megaPickOpen&&!isMegaPrep(spec)
+bar.hidden=screenCollapsed||!(isMegaPrep(spec)||picking)
+if(bar.hidden){
+bar.innerHTML=""
+return
+}
+const bossButtons=(catalog.mz||[]).map(z=>`<button type="button" class="pkc-tr-btn" data-mz-boss="${z.z}">${esc(monName(z.z))}</button>`).join(" ")
+if(picking){
+bar.innerHTML=`<div class="pkc-tr-msg">还没读到下一场的首领（先在游戏里打开一次团体战页面，或等几分钟）。也可以先选一只提前配队：</div><div class="pkc-tr-metrics">${bossButtons}</div>`
+}else{
+const slotState=stateMap.screen
+const win=readMegaSchedule().find(w=>w.boss===spec.zoneId)
+const tabs=MEGA_PREP_TIERS.map(([tier,text])=>{
+const cached=slotState.cache.get(makeCacheKey(slotState,screenSearchDepth,slotState.strategy,makeStageKey("screen",makeMegaPrepSpec(spec.zoneId,tier))))
+const rate=cached?.result?.recommendations?.[0]?.win_rate
+const on=spec.tier===tier
+return`<button type="button" class="pkc-tr-strat-opt${on?" is-on":""}" data-mz-tier="${tier}" aria-pressed="${on}">${text}${rate==null?"":` ${(rate*100).toFixed(1)}%`}</button>`
+}).join("")
+let progress=null
+try{
+const saveState=readSave()
+progress=saveState?gameInfo.resolveTuesdayRaidBossStatus(gameInfo.buildSaveContext(saveState,Date.now()),spec.zoneId):null
+}catch{}
+const notes=[]
+if(progress&&!progress.hasBase)notes.push(`需要先持有${monName(progress.baseId)}才能参加。`)
+if(spec.tier===6&&progress&&progress.tier<5)notes.push(`✦异色档要先打通 I–V 阶（现在 ${progress.tier}/5）。`)
+if(spec.tier===1)notes.push("「普通捕获」和「I 阶」是同一难度，用这一队都可以。")
+if(!slotState.allowLevelUp&&!slotState.allowRankUp)notes.push("想知道先养谁，勾选「允许提升级别 / 等阶」。")
+bar.innerHTML=`<div class="pkc-tr-metrics"><div class="pkc-tr-strategy" role="group" aria-label="团体战档位"><span class="pkc-tr-strat-label">档位</span>${tabs}</div><span><b>${esc(monName(spec.zoneId))}</b></span><span>${win?`${win.live?"进行中：":""}${fmtLocalPoint(win.start)} – ${fmtLocalPoint(win.end)}（你的本地时间）`:"不是已公布的首领，仅供参考"}</span>${progress?`<span>${esc(progress.progText)}</span>`:""}</div><div class="pkc-tr-hint">${esc(notes.join(""))}</div>`
+}
+for(const button of bar.querySelectorAll("[data-mz-boss]"))button.addEventListener("click",()=>selectMegaPrep(button.dataset.mzBoss,1))
+for(const button of bar.querySelectorAll("[data-mz-tier]")){
+button.addEventListener("click",()=>{
+if(Number(button.dataset.mzTier)!==selectedStorySpec?.tier)selectMegaPrep(spec.zoneId,button.dataset.mzTier)
+})
+}
+}
+
 function specToSelectVal(spec){
 if(!spec)return"ch:0"
+if(isMegaPrep(spec))return`mz:${spec.zoneId}:${spec.tier}`
 if(spec.mode==="story_league")return`lg:${spec.region}:${spec.variant||"healed"}`
 return`ch:${spec.chapterIndex??0}`
 }
 
 function selectValToSpec(value){
 const parts=String(value||"ch:0").split(":")
+if(parts[0]==="mz")return makeMegaPrepSpec(parts[1],parts[2])
 if(parts[0]==="lg"){
 return{mode:"story_league",region:parts[1]||"kanto",variant:parts[2]||"healed"}
 }
@@ -24442,15 +24597,15 @@ const gameData=bridge.getMainGameData()
 let stageReq
 try{
 const isShinyRaidStage=stageSpec?.mode==="raid"&&stageSpec?.subMode!=="fete15"
-stageReq=core.buildStageRequest(catalog,gameData,saveState,stageSpec,depth,slotState.strategy,{
+stageReq=core.buildStageRequest(catalog,gameData,isMegaPrep(stageSpec)?savePrepView(saveState):saveState,stageSpec,depth,slotState.strategy,{
 allowUnequipMega:isAllowUnequipMega(),
 allowLevelUp:Boolean(slotState.allowLevelUp),
 allowRankUp:Boolean(slotState.allowRankUp),
 useResources:growthUseResources,
 shopRegion:growthShopRegion(saveState),
 ...(isShinyRaidStage?{raidBorrowMode,friendOffers:readLiveFriendOffers()}:{}),
-lendOffers:kind==="evt"?readLendOffersFor(stageSpec):[],
-isNight:readIsNightFlag(),
+lendOffers:kind==="evt"||isMegaPrep(stageSpec)?readLendOffersFor(stageSpec):[],
+isNight:isMegaPrep(stageSpec)?false:readIsNightFlag(),
 seedTeams:getSeedTeams(kind,slotState,slotState.strategy==="speed"?"speed":"stable")
 })
 }catch(error){
@@ -24564,12 +24719,12 @@ const gameData=bridge.getMainGameData()
 const{liveBansByUid,liveMonMeta}=
 reqMode==="recommend_tower"
 ?core.buildTowerCandidatePoolFromSave(saveState,gameData)
-:core.buildCandidatePoolFromSave(saveState,gameData,{
+:core.buildCandidatePoolFromSave(kind==="screen"&&isMegaPrep(selectedStorySpec)?savePrepView(saveState):saveState,gameData,{
 capLevel:slotState.stageReq.capLevel,
 mode:slotState.stageReq.mode,
 targetRegion:slotState.stageReq.region,
 allowUnequipMega:isAllowUnequipMega(),
-friendOffers:kind==="evt"?readLendOffersFor({mode:slotState.stageReq.mode}):[],
+friendOffers:kind==="evt"||(kind==="screen"&&isMegaPrep(selectedStorySpec))?readLendOffersFor({mode:slotState.stageReq.mode}):[],
 catalog
 })
 slotState.stageReq.liveBansByUid=liveBansByUid
@@ -24629,13 +24784,16 @@ panel.innerHTML=`
                     </div>
                     <div class="pkc-tr-ctrl">
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-sync" title="按当前推进进度自动选择章节" hidden>同步当前进度</button>
+                        <button type="button" class="pkc-tr-btn" id="pkc-tr-story-mega" title="提前为周二超级团体战配队：第一级和✦异色两档">周二超级团体战</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索" hidden>当前搜索模式：标准搜索</button>
                         ${buildStrategyControlHtml("pkc-tr-story","hidden")}
                         ${buildGrowthControlsHtml("pkc-tr-story","hidden")}
+                        <label class="pkc-tr-chk" data-tr-lent-wrap hidden title="把好友借出的宝可梦算进推荐和胜率（每队最多 1 只）。按现在能借到的算，周二当天可能有变化"><input type="checkbox" data-tr-lent>允许借用好友</label>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-run" hidden>重新配队</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-fold" aria-expanded="false">展开</button>
                     </div>
                 </div>
+                <div id="pkc-tr-story-mzbar" hidden></div>
                 <div class="pkc-tr-body" id="pkc-tr-story-body" hidden></div>
             `
 const anchor=screenElement.querySelector(".pc-sticky")||screenElement.querySelector("#pc-grid")
@@ -24655,6 +24813,7 @@ bindGrowthHandlers("screen",panel)
 lastScreenRenderSig=""
 
 selectElement.addEventListener("change",()=>{
+megaPickOpen=false
 userOverrodeStory=true
 selectedStorySpec=selectValToSpec(selectElement.value)
 if(screenCollapsed){
@@ -24665,7 +24824,18 @@ renderPanel("screen")
 runRecommendation("screen",selectedStorySpec,screenSearchDepth)
 }
 })
+panel.querySelector("#pkc-tr-story-mega")?.addEventListener("click",()=>{
+const target=pickMegaWindow()
+if(target){
+selectMegaPrep(target.boss,1)
+return
+}
+megaPickOpen=true
+if(screenCollapsed)foldButton.click()
+else renderPanel("screen")
+})
 syncButton.addEventListener("click",()=>{
+megaPickOpen=false
 userOverrodeStory=false
 const saveState=readSave()
 selectedStorySpec=core.detectStoryContextFromSave(saveState,catalog)
@@ -25744,6 +25914,7 @@ const depthButton=panel.querySelector("#pkc-tr-story-depth")
 const runButton=panel.querySelector("#pkc-tr-story-run")
 if(selectElement){
 selectElement.hidden=screenCollapsed
+syncMegaOptions(selectElement,selectedStorySpec)
 if(selectedStorySpec)selectElement.value=specToSelectVal(selectedStorySpec)
 }
 if(syncButton){
@@ -25754,6 +25925,8 @@ if(depthButton)depthButton.hidden=screenCollapsed
 syncStrategyControl("screen",panel,selectedStorySpec)
 syncGrowthControls("screen",panel,screenCollapsed)
 if(runButton)runButton.hidden=screenCollapsed
+panel.querySelector("#pkc-tr-story-mega")?.classList.toggle("is-on",isMegaPrep(selectedStorySpec))
+syncMegaBar(panel)
 }
 
 if(!bodyElement||collapsed)return
@@ -25861,7 +26034,8 @@ const growthNoteHtml=!growthInfo
 ?`<div class="pkc-tr-msg is-warn">下面的胜率是养成完成后的。这队按现在的等级直接打只有 <b>${pctText(growthInfo.as_is_win_rate)}</b>；不养成的最佳阵容是 <b>${pctText(growthInfo.base_win_rate)}</b>（取消勾选可查看）。</div>`
 :`<div class="pkc-tr-msg">养成不会明显提高这一关的胜率，已直接给出现有等级的最佳阵容。</div>`
 const growthHtml=(growthInfo?.mode==="resources"?"":buildGrowthBannerHtml(topRec.team,gameData)) + growthNoteHtml
-const applyButtonHtml=`<button type="button" class="pkc-tr-btn is-apply" data-tr-apply-team="1"${applyingTeam?" disabled":""}>一键应用推荐阵容</button>`
+const prepOnly=kind==="screen"&&isMegaPrep(selectedStorySpec)
+const applyButtonHtml=prepOnly?"":`<button type="button" class="pkc-tr-btn is-apply" data-tr-apply-team="1"${applyingTeam?" disabled":""}>一键应用推荐阵容</button>`
 const cardsHtml=topRec.team
 .map((mon,idx)=>
 buildMonCardHtml(mon,idx,{
@@ -25870,7 +26044,7 @@ partyUids,
 liveBansByUid,
 liveMonByUid,
 moveNamesZh,
-readOnly:false,
+readOnly:prepOnly,
 isWorldBoss:false,
 isBloc:false,
 activeBanAlert:slotState.banAlert,
@@ -25878,7 +26052,7 @@ subTextOverride:`输出 ${Math.round((Number(mon.damage_share??perMonStats[idx]?
 })
 )
 .join("")
-bodyElement.innerHTML=`${alertHtml}${growthHtml}${metricsHtml.replace(/<\/div>$/,`${applyButtonHtml}</div>`)}${lowWinHtml}${emptyFriendsHtml}${msgHtml}<div class="pkc-tr-cards">${cardsHtml}</div><div class="pkc-tr-hint">点击推荐宝可梦可单只加入队伍，或点「一键应用推荐阵容」按序排入；点自有卡片右上角「详情」可直接修改变化技或卸下超级石。</div>${globalHtml}`
+bodyElement.innerHTML=`${alertHtml}${growthHtml}${metricsHtml.replace(/<\/div>$/,`${applyButtonHtml}</div>`)}${lowWinHtml}${emptyFriendsHtml}${msgHtml}<div class="pkc-tr-cards">${cardsHtml}</div><div class="pkc-tr-hint">${prepOnly?"这里只做提前准备，不会改动你现在的队伍。开打那天在团体战选队界面会接着这队算，可以一键应用。":"点击推荐宝可梦可单只加入队伍，或点「一键应用推荐阵容」按序排入；点自有卡片右上角「详情」可直接修改变化技或卸下超级石。"}</div>${globalHtml}`
 bindBodyCardInteractions(kind,bodyElement,slotState,topRec.team,gameData,isEvt)
 return
 }
@@ -26027,7 +26201,7 @@ return`${physicalUid}:${liveMon?.id||0}:${Array.isArray(liveMon?.ban)?liveMon.ba
 })
 .join("|")
 const zoneFlag=core.isBlocZoneHpPenaltyActive(saveState)?"z1":"z0"
-return`${partyStr}##${megaIds}##${zoneFlag}`
+return`${partyStr}##${megaIds}##${zoneFlag}${kind==="screen"?`##${megaSchedSig()}`:""}`
 }
 
 function isTowerScreenActive(){
