@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.7
+// @version      2.34.1.8
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -7175,7 +7175,8 @@ allowLevelUp:Boolean(gv.allow_level_up),
 allowRankUp:Boolean(gv.allow_rank_up),
 					regionXpMult: rm > 0.0 ? rm : 1.0,
 					levelCap: Math.max(0, Math.trunc(Number(gv.level_cap) || 0)),
-resources:gv.resources&&typeof gv.resources==="object"?gv.resources:null
+resources:gv.resources&&typeof gv.resources==="object"?gv.resources:null,
+peak:Boolean(gv.peak)
 				}
 }
 
@@ -11153,7 +11154,7 @@ const fixedPrefix=requiredMons.length
 				const evalCtx=makeEvalContext(battles,gauntlet,params.seed,targetTeamSize,multiNonGauntlet,speedFarm)
 				const ready=new Map()
 				const pruned=new Set()
-				const growthPenalty=team=>growth?0.12*calcTeamGrowthUnits(gd,team,growth):0.0
+				const growthPenalty=team=>growth&&!growth.peak?0.12*calcTeamGrowthUnits(gd,team,growth):0.0
 				// 提前并行算好一批；被淘汰的（不可能超过当前最好成绩）只在这一批内有效
 				const prefetch=function*(teams,off,runs,cutoff= -1e18,keep=0,known=[],stats=false){
 				pruned.clear()
@@ -11211,7 +11212,7 @@ const r=runMonteCarlo(gd,team,battles,gauntlet,rcnt,params.seed + seedOff,{
 					})
 					searchRuns += r.runs
 					if (r.aborted) return [-1e9, r]
-					const gPen=growth?0.12*calcTeamGrowthUnits(gd,team,growth):0.0
+					const gPen=growthPenalty(team)
 return[computeTeamObjective(r,targetTeamSize,multiNonGauntlet,speedFarm) - gPen,r]
 }
 
@@ -12307,6 +12308,7 @@ for(let fi=0;fi<finalists.length;fi++){
 const team=finalists[fi]
 						const untrimmed = team.map(cloneMonSpec)
 						const [, peakSr] = evalTeamFast(team, trimOff, trimRuns)
+if(growth.peak&&peakSr.win_rate<0.3)continue
 const passesTrim=candSr=>{
 if(candSr.win_rate<peakSr.win_rate - 0.005 - 1e-9)return false
 if(speedFarm&&peakSr.win_rate>=0.99&&candSr.avg_rounds>peakSr.avg_rounds*1.05 + 0.3)return false
@@ -12366,7 +12368,7 @@ team[i].level=bestLv<=savedLv?bestLv:savedLv
 if(refineActive){
 const[,fullSr]=evalTeamFast(untrimmed,1300,600)
 const[,trimSr]=evalTeamFast(team,1300,600)
-if(trimSr.win_rate<fullSr.win_rate - 0.015)finalists[fi]=untrimmed
+if(trimSr.win_rate<fullSr.win_rate - (growth.peak?0.005:0.015))finalists[fi]=untrimmed
 }
 }
 }
@@ -13066,7 +13068,10 @@ const gauntlet=Boolean(req.gauntlet)
 				const growthOn = Boolean(sp.growth && (sp.growth.allowLevelUp || sp.growth.allowRankUp))
 				let res
 				let growthInfo = null
-				if (growthOn && sp.refine && sp.refine.enabled) {
+				if(growthOn&&sp.growth.peak){
+const hint=Array.isArray(req.base_hint)?req.base_hint.map(m=>String(m?.uid||"")).filter(Boolean):[]
+res=yield* recommendTeamsGen(gd,battles,gauntlet,pool,c,{...sp,seedTeams:hint.length?[hint,...(sp.seedTeams||[])]:sp.seedTeams},opts)
+}else if (growthOn && sp.refine && sp.refine.enabled) {
 					const onP = typeof opts?.onProgress === "function" ? opts.onProgress : null
 					const part = (from, to, tag) => ({
 						...(opts || {}),
@@ -18579,9 +18584,6 @@ const kalosMegaUnlocked=region==="kalos"||Number(saveState?.adv?.unlocked||0)>=8
 const effectiveMaxMegas=isStory&&!kalosMegaUnlocked?0:1
 const rank=hasRankAura?0:Math.min(5,Math.max(1,tier||1))
 const useTaste=isStory?chapterIndex>=66||mode==="story_league":true
-// 参考队按能练到的顶配算：闪光 + 闪光图鉴全满的加成（闪光不会触发等阶惩罚，可以直接 V 阶）
-const topForm=["legend","mega_chapter","legend_elite","mega_zone","league_elite"].includes(mode)
-const topShinyBonus=Number(gameData?.cfg?.shinyDexMax)||0.2
 
 const ownedBaseIds=new Set()
 if(mode==="legend"&&excludeBaseId>0){
@@ -18603,13 +18605,12 @@ const monRegion=speciesRegion(baseId)
 if(!isMonAllowedByLink({reg:monRegion},saveState,isStory?"story":mode,region))continue
 
 const uid=`global:${species.id}`
-const topShiny=topForm&&!gameData.isShinyLocked?.(species.id)
 candidatePool.push({
 id:species.id,
 level:capLevel,
-shiny:Boolean(topShiny),
-shiny_bonus:topShiny?topShinyBonus:shinyBonuses[monRegion]??0,
-rank:topShiny&&hasRankAura?5:rank,
+shiny:false,
+shiny_bonus:shinyBonuses[monRegion]??0,
+rank,
 taste:useTaste?makeOptimalTaste(species):undefined,
 ban:[],
 uid,
@@ -18624,8 +18625,7 @@ const linkToName=REGION_ZH[saveState.link.to]||saveState.link.to
 const targetIsLinkTo=isStory?saveState.link.side==="to":normRegionKey(region)===saveState.link.to
 scopePrefix=targetIsLinkTo?`${linkToName}图鉴`:`全图鉴（不含${linkToName}）`
 }
-const shownRank=topForm&&hasRankAura?5:rank
-const label=`${scopePrefix} · Lv.${capLevel} · ${shownRank>0?`${RANK_ROMAN[shownRank]||shownRank}阶`:"0阶"}${useTaste?" · 满方块":""}${topForm?` · 全闪光（闪光图鉴满，+${Math.round(topShinyBonus*100)}%）`:""}`
+const label=`${scopePrefix} · Lv.${capLevel} · ${rank>0?`${RANK_ROMAN[rank]||rank}阶`:"0阶"}${useTaste?" · 满方块":""}`
 
 return{
 candidatePool,
@@ -19409,6 +19409,23 @@ mons
 }
 }
 
+const OWN_MAX_MODES=new Set(["legend","mega_chapter","legend_elite","mega_zone","league_elite"])
+// 方块只能提升它不讨厌的能力：已经知道口味、而且不讨厌主攻能力的，按喂满算；其余保持原样
+function trainedTaste(species,taste){
+if(!species?.stats||!taste?.h)return taste
+const main=(species.stats.atk||0)>=(species.stats.spa||0)?"atk":"spa"
+return taste.h===main?taste:{h:taste.h,up:{[main]:25}}
+}
+function buildOwnMaxRequest(recommendReq,gameData,regionMult){
+return{
+...recommendReq,
+speed_farm:false,
+candidate_pool:recommendReq.candidate_pool.map(m=>(String(m.uid).startsWith("f:")?m:{...m,taste:trainedTaste(gameData.getSpecies(m.id),m.taste)})),
+search:{...buildFastSearchParams(recommendReq.battles,"deep"),speed_farm:false},
+growth:{allow_level_up:true,allow_rank_up:true,region_xp_mult:regionMult,peak:true}
+}
+}
+
 function buildStageRequest(catalog,gameData,saveState,stageSpec,searchDepth="standard",strategy="stable",options={}){
 const mode=stageSpec?.mode||"story_chapter"
 const isDeep=searchDepth==="deep"
@@ -20133,7 +20150,8 @@ capture_replay:false,
 ...(growth?{growth}:{})
 }
 
-const globalBuild=buildGlobalCandidatePool(gameData,saveState,{
+const useOwnMax=OWN_MAX_MODES.has(mode)&&candidatePool.length>0
+const globalBuild=useOwnMax?{candidatePool:[],constraints:null,meta:{own:true,label:"现有宝可梦练满"}}:buildGlobalCandidatePool(gameData,saveState,{
 mode,
 region,
 capLevel:growthLevelCap||capLevel,
@@ -20142,7 +20160,9 @@ chapterIndex,
 excludeBaseId,
 shinyBonuses
 })
-const globalRecommendReq=globalBuild.candidatePool.length
+const globalRecommendReq=useOwnMax
+?buildOwnMaxRequest(recommendReq,gameData,resolveRegionXpMult(saveState,region))
+:globalBuild.candidatePool.length
 ?{
 mode:"recommend",
 battles,
@@ -22719,7 +22739,7 @@ optSim:topRec.sim||null
 let globalResult=null
 if(needGlobal){
 onProgress({pct:95,label:"当前胜率偏低，正在计算全局参考阵容"})
-globalResult=await __wmods.teambuilder.recommendFromRequestAsync(gd,globalRecommendReq,{
+globalResult=await __wmods.teambuilder.recommendFromRequestAsync(gd,(top=>top&&top.team&&top.team.length&&globalRecommendReq.growth?{...globalRecommendReq,base_hint:top.team.map(m=>({uid:m.uid,id:m.id,level:m.orig_level||m.level,rank:m.orig_rank!=null?m.orig_rank:m.rank||0,ban:m.ban||[]}))}:globalRecommendReq)(topRec),{
 onProgress:info=>{
 const gPct=95 + Math.round((Number(info&&info.pct)||0)*0.04)
 const gLabel=info&&info.label?"全局参考：" + info.label:"正在计算全局参考阵容"
@@ -23020,7 +23040,7 @@ optSim:topRecommendation.sim||null
 let globalResult=null
 if(needsGlobalFallback){
 onProgress?.({pct:95,label:"当前胜率偏低，正在计算全局参考阵容"})
-globalResult=sharedMods.teambuilder.recommendFromRequest(gameData,globalRecommendRequest,{
+globalResult=sharedMods.teambuilder.recommendFromRequest(gameData,(top=>top&&top.team&&top.team.length&&globalRecommendRequest.growth?{...globalRecommendRequest,base_hint:top.team.map(m=>({uid:m.uid,id:m.id,level:m.orig_level||m.level,rank:m.orig_rank!=null?m.orig_rank:m.rank||0,ban:m.ban||[]}))}:globalRecommendRequest)(topRecommendation),{
 onProgress:info=>{
 const globalPercent=95 + Math.round((Number(info?.pct)||0)*0.04)
 const globalLabel=info?.label?`全局参考：${info.label}`:"正在计算全局参考阵容"
@@ -23141,7 +23161,7 @@ function injectStyles(documentRef,fontFamily){
 if(documentRef.getElementById("pkc-team-rec-styles"))return
 const styleElement=documentRef.createElement("style")
 styleElement.id="pkc-team-rec-styles"
-styleElement.textContent=`.pkc-tr-panel,.pkc-tr-panel *{box-sizing:border-box;font-family:${fontFamily}}.pkc-tr-panel{margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(99,179,237,0.34);background:rgba(18,24,39,0.92);color:#e9eef8;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:8px}.pkc-tr-panel.is-evt{margin:6px 0 8px;padding:8px 10px}:root[data-theme="light"] .pkc-tr-panel{background:#f8fafc;border-color:rgba(37,99,235,0.3);color:#0f172a}.pkc-tr-body{display:flex;flex-direction:column;gap:8px}.pkc-tr-panel[hidden],.pkc-tr-body[hidden],.pkc-tr-btn[hidden],.pkc-tr-select[hidden],.pkc-tr-strategy[hidden],.pkc-tr-chk[hidden]{display:none !important}.pkc-tr-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}.pkc-tr-title-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}.pkc-tr-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(99,179,237,0.18);border:1px solid rgba(99,179,237,0.45);color:#90cdf4;white-space:nowrap}:root[data-theme="light"] .pkc-tr-badge{background:rgba(37,99,235,0.12);border-color:rgba(37,99,235,0.4);color:#1d4ed8}.pkc-tr-stage-title{font-weight:700;font-size:12.5px;color:#f8fafc;overflow-wrap:anywhere}:root[data-theme="light"] .pkc-tr-stage-title{color:#0f172a}.pkc-tr-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:5px}.pkc-tr-select{height:26px;max-width:240px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.9);color:#e9eef8;font:inherit;font-size:11.5px}:root[data-theme="light"] .pkc-tr-select{background:#ffffff;border-color:rgba(15,23,42,0.22);color:#0f172a}.pkc-tr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.06);color:inherit;font:inherit;font-size:11.5px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap}.pkc-tr-btn:hover{background:rgba(99,179,237,0.16);border-color:rgba(99,179,237,0.55)}.pkc-tr-btn.is-on{background:rgba(99,179,237,0.22);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-btn{background:rgba(15,23,42,0.05);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-strategy{display:inline-flex;align-items:center;max-width:100%;height:26px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.04);overflow:hidden;font:inherit}.pkc-tr-strat-label{padding:0 7px;font-size:11px;color:#9aa6c1;border-right:1px solid rgba(148,163,196,0.22);line-height:24px;user-select:none;white-space:nowrap}.pkc-tr-strat-wrap{display:inline-flex;height:100%}.pkc-tr-strat-wrap.is-disabled{cursor:not-allowed}.pkc-tr-strat-opt{appearance:none;height:100%;padding:0 8px;border:0;background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}.pkc-tr-strat-opt:hover:not(:disabled){background:rgba(99,179,237,0.14)}.pkc-tr-strat-opt.is-on{background:rgba(99,179,237,0.24);color:#bee3f8}.pkc-tr-strat-opt:disabled{opacity:0.48;pointer-events:none}:root[data-theme="light"] .pkc-tr-strategy{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-strat-label{color:#64748b;border-right-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-strat-opt.is-on{background:rgba(37,99,235,0.14);color:#1d4ed8}.pkc-tr-ban-alert{padding:8px 10px;border-radius:8px;border:1.5px solid rgba(251,191,36,0.78);background:rgba(245,158,11,0.15);color:#fef3c7;display:flex;flex-direction:column;gap:4px}:root[data-theme="light"] .pkc-tr-ban-alert{background:rgba(245,158,11,0.12);border-color:#d97706;color:#78350f}.pkc-tr-ban-alert-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.pkc-tr-ban-alert-hd{flex:1 1 auto;font-weight:700;font-size:12px;color:#fbbf24}:root[data-theme="light"] .pkc-tr-ban-alert-hd{color:#b45309}.pkc-tr-ban-alert-list{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px}.pkc-tr-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-metrics{color:#475569}.pkc-tr-metrics b{color:#5cd69d;font-weight:700}:root[data-theme="light"] .pkc-tr-metrics b{color:#059669}.pkc-tr-prog{display:flex;flex-direction:column;gap:5px;padding:2px 0}.pkc-tr-prog-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#cbd5e1}.pkc-tr-prog-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pkc-tr-prog-pct{font-weight:700;font-variant-numeric:tabular-nums;color:#90cdf4;flex:none}.pkc-tr-prog-track{width:100%;height:6px;border-radius:999px;overflow:hidden;background:rgba(148,163,196,0.2)}.pkc-tr-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#3b82f6,#5cd69d);transition:width 0.14s ease-out}:root[data-theme="light"] .pkc-tr-prog-row{color:#475569}:root[data-theme="light"] .pkc-tr-prog-pct{color:#1d4ed8}:root[data-theme="light"] .pkc-tr-prog-track{background:rgba(15,23,42,0.1)}.pkc-tr-msg{padding:5px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:rgba(99,179,237,0.14);border:1px solid rgba(99,179,237,0.35);color:#bee3f8}.pkc-tr-msg.is-warn{background:rgba(248,113,113,0.14);border-color:rgba(248,113,113,0.45);color:#fecaca}:root[data-theme="light"] .pkc-tr-msg{background:rgba(37,99,235,0.08);color:#1e40af}:root[data-theme="light"] .pkc-tr-msg.is-warn{background:rgba(239,68,68,0.08);color:#b91c1c}.pkc-tr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px}.pkc-tr-card{appearance:none;text-align:left;display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.045);color:inherit;cursor:pointer;transition:border-color 0.12s,background 0.12s,transform 0.08s}.pkc-tr-card:hover{border-color:rgba(99,179,237,0.7);background:rgba(99,179,237,0.11)}.pkc-tr-card.is-in-party{border-color:rgba(92,214,157,0.55);background:rgba(92,214,157,0.09)}.pkc-tr-card.is-need-unequip{border-color:rgba(251,191,36,0.55)}:root[data-theme="light"] .pkc-tr-card{background:#ffffff;border-color:rgba(15,23,42,0.16)}:root[data-theme="light"] .pkc-tr-card:hover{background:#eff6ff;border-color:#2563eb}.pkc-tr-card.is-global{cursor:default}.pkc-tr-card.is-global:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-global:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-card-top{display:flex;align-items:center;gap:6px;min-width:0}.pkc-tr-spr{width:30px;height:30px;object-fit:contain;image-rendering:pixelated;flex:none}.pkc-tr-card-meta{display:flex;flex-direction:column;min-width:0;flex:1}.pkc-tr-card-name{font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pkc-tr-card-sub{font-size:10.5px;color:#9aa6c1;display:flex;flex-wrap:wrap;gap:4px;align-items:center}:root[data-theme="light"] .pkc-tr-card-sub{color:#64748b}.pkc-tr-tags{display:flex;flex-wrap:wrap;gap:3px;align-items:center}.pkc-tr-tag{display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;line-height:1.4;background:rgba(148,163,196,0.16);color:#cbd5e1}.pkc-tr-tag.is-in{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-unequip{background:rgba(251,191,36,0.2);color:#fde68a}.pkc-tr-tag.is-ban{background:rgba(239,68,68,0.18);color:#fca5a5}.pkc-tr-tag.is-unban{background:rgba(45,212,191,0.18);color:#5eead4}.pkc-tr-tag.is-diff{border:1px dashed rgba(251,191,36,0.8)}.pkc-tr-tag.is-owned{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-family{background:rgba(251,191,36,0.18);color:#fde68a}.pkc-tr-tag.is-missing{background:rgba(148,163,196,0.18);color:#94a3b8}:root[data-theme="light"] .pkc-tr-tag.is-in{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-unequip{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-ban{color:#b91c1c}:root[data-theme="light"] .pkc-tr-tag.is-unban{background:rgba(13,148,136,0.14);color:#0f766e}:root[data-theme="light"] .pkc-tr-tag.is-owned{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-family{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-missing{color:#475569}.pkc-tr-global{margin-top:0;padding:8px 10px;border-radius:8px;border-top:1px solid rgba(148,163,196,0.28);background:rgba(15,23,42,0.42);display:flex;flex-direction:column;gap:7px}.pkc-tr-global-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-global{background:rgba(15,23,42,0.035);border-top-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-global-hd{color:#475569}.pkc-tr-hint{font-size:11px;color:#9aa6c1}#modal-root.open{z-index:65}.pkc-tr-card-wrap{position:relative;display:flex;flex-direction:column;min-width:0}.pkc-tr-card-wrap>.pkc-tr-card{width:100%;height:100%}.pkc-tr-card-wrap>.pkc-tr-card .pkc-tr-card-top{padding-right:40px}.pkc-tr-card.is-readonly{cursor:default}.pkc-tr-card.is-readonly:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-readonly:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-detail-btn{position:absolute;top:5px;right:5px;z-index:2;appearance:none;padding:1px 6px;border-radius:5px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.78);color:#cbd5e1;font:inherit;font-size:10px;font-weight:700;line-height:1.45;cursor:pointer}.pkc-tr-detail-btn:hover{border-color:#63b3ed;background:rgba(59,130,246,0.25);color:#ffffff}:root[data-theme="light"] .pkc-tr-detail-btn{background:rgba(241,245,249,0.94);border-color:rgba(15,23,42,0.2);color:#334155}:root[data-theme="light"] .pkc-tr-detail-btn:hover{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}.pkc-tr-ban-link{appearance:none;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:5px;border:1px solid rgba(251,191,36,0.55);background:rgba(251,191,36,0.14);color:inherit;font:inherit;font-size:11.5px;cursor:pointer;text-align:left}.pkc-tr-ban-link:hover{border-color:#fbbf24;background:rgba(251,191,36,0.26)}:root[data-theme="light"] .pkc-tr-ban-link{border-color:rgba(217,119,6,0.5);background:rgba(245,158,11,0.14)}:root[data-theme="light"] .pkc-tr-ban-link:hover{background:rgba(245,158,11,0.26)}.pkc-tr-waves{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.pkc-tr-wave-btn{appearance:none;padding:3px 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.05);color:inherit;font:inherit;font-size:11px;font-weight:600;cursor:pointer}.pkc-tr-wave-btn.is-on{background:rgba(99,179,237,0.24);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-wave-btn{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}:root[data-theme="light"] .pkc-tr-wave-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-btn.is-apply{background:rgba(92,214,157,0.2);border-color:rgba(92,214,157,0.65);color:#a7f3d0}.pkc-tr-btn.is-apply:hover{background:rgba(92,214,157,0.32);border-color:#34d399}.pkc-tr-btn:disabled{opacity:0.55;cursor:not-allowed}:root[data-theme="light"] .pkc-tr-btn.is-apply{background:rgba(16,185,129,0.14);border-color:#059669;color:#047857}.pkc-tr-chk{display:inline-flex;align-items:center;gap:3px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.28);background:rgba(255,255,255,0.04);font-size:11px;font-weight:600;line-height:1.3;color:inherit;cursor:pointer;white-space:normal;user-select:none}.pkc-tr-chk input{margin:0;width:13px;height:13px;accent-color:#3b82f6;cursor:pointer}.pkc-tr-chk[hidden]{display:none}:root[data-theme="light"] .pkc-tr-chk{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}.pkc-tr-ban-alert.is-growth{border-color:rgba(56,189,248,0.62);background:rgba(14,165,233,0.13);color:#e0f2fe}.pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#7dd3fc}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth{border-color:#0284c7;background:rgba(14,165,233,0.09);color:#0c4a6e}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#0369a1}.pkc-tr-ban-alert.is-bloc-nuke{border-color:rgba(251,146,60,0.85);background:rgba(234,88,12,0.16);color:#ffedd5}.pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#fdba74}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke{border-color:#ea580c;background:rgba(249,115,22,0.12);color:#7c2d12}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#c2410c}.pkc-tr-tag.is-growth{background:rgba(56,189,248,0.2);color:#7dd3fc}.pkc-tr-tag.is-bloc-ban{background:rgba(249,115,22,0.24);color:#fdba74}:root[data-theme="light"] .pkc-tr-tag.is-growth{background:rgba(2,132,199,0.13);color:#0369a1}:root[data-theme="light"] .pkc-tr-tag.is-bloc-ban{background:rgba(234,88,12,0.14);color:#c2410c}.pkc-tr-plate-tip{padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(147,197,253,0.12);border:1px solid rgba(147,197,253,0.35);color:#bfdbfe}:root[data-theme="light"] .pkc-tr-plate-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.28);color:#1e40af}.pkc-ug-start-tip{box-sizing:border-box;font-family:${fontFamily};margin:0 12px 8px;padding:5px 10px;border-radius:6px;border:1px solid rgba(99,179,237,0.32);background:rgba(15,23,42,0.72);color:#cbd5e1;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.pkc-ug-start-tip[hidden],.ug-bay:not(.idle):not(.run) .pkc-ug-start-tip{display:none !important}.pkc-ug-start-tip.is-run{border-color:rgba(92,214,157,0.38);background:rgba(6,78,59,0.25)}:root[data-theme="light"] .pkc-ug-start-tip.is-run{border-color:rgba(5,150,105,0.35);background:rgba(16,185,129,0.08);color:#065f46}.pkc-ug-plan-bays{display:flex;flex-direction:column;gap:8px}.pkc-ug-plan-bay{padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.035);display:flex;flex-direction:column;gap:6px}:root[data-theme="light"] .pkc-ug-plan-bay{background:#ffffff;border-color:rgba(15,23,42,0.14)}.pkc-ug-plan-bay-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;font-size:12px}.pkc-ug-plan-locks{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}.pkc-ug-plan-lock-lbl{font-size:11px;color:#9ca3af;font-weight:600}:root[data-theme="light"] .pkc-ug-plan-lock-lbl{color:#4b5563}.pkc-ug-plan-bay.is-ignored{opacity:0.68}.pkc-ug-start-tip.is-evt{margin:6px 0 0}:root[data-theme="light"] .pkc-ug-start-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.26);color:#1e3a8a}@media (max-width: 900px),(max-height: 780px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(34dvh,256px);overflow-y:auto;overscroll-behavior:contain;padding-right:2px;scrollbar-width:thin}}@media (max-width: 900px){.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip}}@media (max-width: 640px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(24dvh,180px)}.pkc-tr-panel{padding:7px 9px;gap:6px}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-head{flex-wrap:nowrap}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-title-wrap{flex:1 1 0}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-ctrl{width:auto;margin-left:auto;flex:none}.pkc-tr-ctrl{width:100%;gap:4px}.pkc-tr-select{max-width:100%;flex:1 1 100%;height:28px}.pkc-tr-btn,.pkc-tr-strategy{height:27px;font-size:11px}.pkc-tr-strategy{max-width:100%}.pkc-tr-strat-label{padding:0 5px}.pkc-tr-strat-opt{padding:0 6px;font-size:11px}.pkc-tr-btn.is-apply{min-height:28px;height:auto;padding:4px 9px;max-width:100%;white-space:normal;text-align:center}#pkc-ug-planner .pkc-tr-metrics .pkc-tr-btn.is-apply{flex:1 1 100%}.pkc-tr-chk{min-height:27px;height:auto;font-size:11px;max-width:100%}.pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pkc-tr-card{padding:5px 6px;gap:3px}.pkc-tr-spr{width:26px;height:26px}.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip;margin:0 8px 6px;padding:5px 8px;font-size:11.5px}.pkc-ug-start-tip.is-evt{margin:4px 0 0}}@media (max-width: 330px){.pkc-tr-cards{grid-template-columns:minmax(0,1fr)}}.pkc-mz-chip{appearance:none;cursor:pointer;flex:none}.pkc-mz-chip[hidden],#pkc-mz-pop[hidden]{display:none !important}.pkc-mz-chip:hover,.pkc-mz-chip[aria-expanded="true"]{border-color:rgba(192,132,252,.7)}.pkc-mz-chip:focus-visible{outline:2px solid #c084fc;outline-offset:2px}#pkc-mz-pop{position:fixed;z-index:2147483004;width:min(860px,calc(100vw - 16px));margin:0;overflow:auto;overscroll-behavior:contain;background:#121827;box-shadow:0 14px 36px rgba(0,0,0,.55)}:root[data-theme="light"] #pkc-mz-pop{background:#f8fafc;box-shadow:0 14px 34px rgba(15,23,42,.22)}html.sleeping #pkc-mz-pop{display:none !important}.pkc-mz-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.pkc-mz-top>b{font-size:14px}.pkc-mz-sp{flex:1}.pkc-mz-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.pkc-mz-col{display:flex;flex-direction:column;gap:7px;min-width:0}.pkc-mz-hd{display:flex;align-items:baseline;gap:8px;font-size:13px}.pkc-mz-rate{font-size:16px;font-weight:800;color:#fbbf24}.pkc-mz-rate.is-good{color:#5cd69d}.pkc-mz-rate.is-bad{color:#fc8181}:root[data-theme="light"] .pkc-mz-rate{color:#b45309}:root[data-theme="light"] .pkc-mz-rate.is-good{color:#059669}:root[data-theme="light"] .pkc-mz-rate.is-bad{color:#dc2626}#pkc-mz-pop .pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.pkc-mz-ref summary{cursor:pointer;font-size:11.5px;color:#9aa6c1}@media (max-width:640px){.pkc-mz-cols{grid-template-columns:minmax(0,1fr)}}@media (min-width:761px){#pkc-team-rec-screen [data-mz-go]{display:none !important}}`
+styleElement.textContent=`.pkc-tr-panel,.pkc-tr-panel *{box-sizing:border-box;font-family:${fontFamily}}.pkc-tr-panel{margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(99,179,237,0.34);background:rgba(18,24,39,0.92);color:#e9eef8;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:8px}.pkc-tr-panel.is-evt{margin:6px 0 8px;padding:8px 10px}:root[data-theme="light"] .pkc-tr-panel{background:#f8fafc;border-color:rgba(37,99,235,0.3);color:#0f172a}.pkc-tr-body{display:flex;flex-direction:column;gap:8px}.pkc-tr-panel[hidden],.pkc-tr-body[hidden],.pkc-tr-btn[hidden],.pkc-tr-select[hidden],.pkc-tr-strategy[hidden],.pkc-tr-chk[hidden]{display:none !important}.pkc-tr-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}.pkc-tr-title-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}.pkc-tr-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(99,179,237,0.18);border:1px solid rgba(99,179,237,0.45);color:#90cdf4;white-space:nowrap}:root[data-theme="light"] .pkc-tr-badge{background:rgba(37,99,235,0.12);border-color:rgba(37,99,235,0.4);color:#1d4ed8}.pkc-tr-stage-title{font-weight:700;font-size:12.5px;color:#f8fafc;overflow-wrap:anywhere}:root[data-theme="light"] .pkc-tr-stage-title{color:#0f172a}.pkc-tr-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:5px}.pkc-tr-select{height:26px;max-width:240px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.9);color:#e9eef8;font:inherit;font-size:11.5px}:root[data-theme="light"] .pkc-tr-select{background:#ffffff;border-color:rgba(15,23,42,0.22);color:#0f172a}.pkc-tr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.06);color:inherit;font:inherit;font-size:11.5px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap}.pkc-tr-btn:hover{background:rgba(99,179,237,0.16);border-color:rgba(99,179,237,0.55)}.pkc-tr-btn.is-on{background:rgba(99,179,237,0.22);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-btn{background:rgba(15,23,42,0.05);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-strategy{display:inline-flex;align-items:center;max-width:100%;height:26px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.04);overflow:hidden;font:inherit}.pkc-tr-strat-label{padding:0 7px;font-size:11px;color:#9aa6c1;border-right:1px solid rgba(148,163,196,0.22);line-height:24px;user-select:none;white-space:nowrap}.pkc-tr-strat-wrap{display:inline-flex;height:100%}.pkc-tr-strat-wrap.is-disabled{cursor:not-allowed}.pkc-tr-strat-opt{appearance:none;height:100%;padding:0 8px;border:0;background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}.pkc-tr-strat-opt:hover:not(:disabled){background:rgba(99,179,237,0.14)}.pkc-tr-strat-opt.is-on{background:rgba(99,179,237,0.24);color:#bee3f8}.pkc-tr-strat-opt:disabled{opacity:0.48;pointer-events:none}:root[data-theme="light"] .pkc-tr-strategy{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-strat-label{color:#64748b;border-right-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-strat-opt.is-on{background:rgba(37,99,235,0.14);color:#1d4ed8}.pkc-tr-ban-alert{padding:8px 10px;border-radius:8px;border:1.5px solid rgba(251,191,36,0.78);background:rgba(245,158,11,0.15);color:#fef3c7;display:flex;flex-direction:column;gap:4px}:root[data-theme="light"] .pkc-tr-ban-alert{background:rgba(245,158,11,0.12);border-color:#d97706;color:#78350f}.pkc-tr-ban-alert-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.pkc-tr-ban-alert-hd{flex:1 1 auto;font-weight:700;font-size:12px;color:#fbbf24}:root[data-theme="light"] .pkc-tr-ban-alert-hd{color:#b45309}.pkc-tr-ban-alert-list{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px}.pkc-tr-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-metrics{color:#475569}.pkc-tr-metrics b{color:#5cd69d;font-weight:700}:root[data-theme="light"] .pkc-tr-metrics b{color:#059669}.pkc-tr-prog{display:flex;flex-direction:column;gap:5px;padding:2px 0}.pkc-tr-prog-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#cbd5e1}.pkc-tr-prog-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pkc-tr-prog-pct{font-weight:700;font-variant-numeric:tabular-nums;color:#90cdf4;flex:none}.pkc-tr-prog-track{width:100%;height:6px;border-radius:999px;overflow:hidden;background:rgba(148,163,196,0.2)}.pkc-tr-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#3b82f6,#5cd69d);transition:width 0.14s ease-out}:root[data-theme="light"] .pkc-tr-prog-row{color:#475569}:root[data-theme="light"] .pkc-tr-prog-pct{color:#1d4ed8}:root[data-theme="light"] .pkc-tr-prog-track{background:rgba(15,23,42,0.1)}.pkc-tr-msg{padding:5px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:rgba(99,179,237,0.14);border:1px solid rgba(99,179,237,0.35);color:#bee3f8}.pkc-tr-msg.is-warn{background:rgba(248,113,113,0.14);border-color:rgba(248,113,113,0.45);color:#fecaca}:root[data-theme="light"] .pkc-tr-msg{background:rgba(37,99,235,0.08);color:#1e40af}:root[data-theme="light"] .pkc-tr-msg.is-warn{background:rgba(239,68,68,0.08);color:#b91c1c}.pkc-tr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px}.pkc-tr-card{appearance:none;text-align:left;display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.045);color:inherit;cursor:pointer;transition:border-color 0.12s,background 0.12s,transform 0.08s}.pkc-tr-card:hover{border-color:rgba(99,179,237,0.7);background:rgba(99,179,237,0.11)}.pkc-tr-card.is-in-party{border-color:rgba(92,214,157,0.55);background:rgba(92,214,157,0.09)}.pkc-tr-card.is-need-unequip{border-color:rgba(251,191,36,0.55)}:root[data-theme="light"] .pkc-tr-card{background:#ffffff;border-color:rgba(15,23,42,0.16)}:root[data-theme="light"] .pkc-tr-card:hover{background:#eff6ff;border-color:#2563eb}.pkc-tr-card.is-global{cursor:default}.pkc-tr-card.is-global:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-global:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-card-top{display:flex;align-items:center;gap:6px;min-width:0}.pkc-tr-spr{width:30px;height:30px;object-fit:contain;image-rendering:pixelated;flex:none}.pkc-tr-card-meta{display:flex;flex-direction:column;min-width:0;flex:1}.pkc-tr-card-name{font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pkc-tr-card-sub{font-size:10.5px;color:#9aa6c1;display:flex;flex-wrap:wrap;gap:4px;align-items:center}:root[data-theme="light"] .pkc-tr-card-sub{color:#64748b}.pkc-tr-tags{display:flex;flex-wrap:wrap;gap:3px;align-items:center}.pkc-tr-tag{display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;line-height:1.4;background:rgba(148,163,196,0.16);color:#cbd5e1}.pkc-tr-tag.is-in{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-unequip{background:rgba(251,191,36,0.2);color:#fde68a}.pkc-tr-tag.is-ban{background:rgba(239,68,68,0.18);color:#fca5a5}.pkc-tr-tag.is-unban{background:rgba(45,212,191,0.18);color:#5eead4}.pkc-tr-tag.is-diff{border:1px dashed rgba(251,191,36,0.8)}.pkc-tr-tag.is-owned{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-family{background:rgba(251,191,36,0.18);color:#fde68a}.pkc-tr-tag.is-missing{background:rgba(148,163,196,0.18);color:#94a3b8}:root[data-theme="light"] .pkc-tr-tag.is-in{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-unequip{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-ban{color:#b91c1c}:root[data-theme="light"] .pkc-tr-tag.is-unban{background:rgba(13,148,136,0.14);color:#0f766e}:root[data-theme="light"] .pkc-tr-tag.is-owned{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-family{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-missing{color:#475569}.pkc-tr-global{margin-top:0;padding:8px 10px;border-radius:8px;border-top:1px solid rgba(148,163,196,0.28);background:rgba(15,23,42,0.42);display:flex;flex-direction:column;gap:7px}.pkc-tr-global-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-global{background:rgba(15,23,42,0.035);border-top-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-global-hd{color:#475569}.pkc-tr-hint{font-size:11px;color:#9aa6c1}#modal-root.open{z-index:65}.pkc-tr-card-wrap{position:relative;display:flex;flex-direction:column;min-width:0}.pkc-tr-card-wrap>.pkc-tr-card{width:100%;height:100%}.pkc-tr-card-wrap>.pkc-tr-card .pkc-tr-card-top{padding-right:40px}.pkc-tr-card.is-readonly{cursor:default}.pkc-tr-card.is-readonly:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-readonly:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-detail-btn{position:absolute;top:5px;right:5px;z-index:2;appearance:none;padding:1px 6px;border-radius:5px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.78);color:#cbd5e1;font:inherit;font-size:10px;font-weight:700;line-height:1.45;cursor:pointer}.pkc-tr-detail-btn:hover{border-color:#63b3ed;background:rgba(59,130,246,0.25);color:#ffffff}:root[data-theme="light"] .pkc-tr-detail-btn{background:rgba(241,245,249,0.94);border-color:rgba(15,23,42,0.2);color:#334155}:root[data-theme="light"] .pkc-tr-detail-btn:hover{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}.pkc-tr-ban-link{appearance:none;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:5px;border:1px solid rgba(251,191,36,0.55);background:rgba(251,191,36,0.14);color:inherit;font:inherit;font-size:11.5px;cursor:pointer;text-align:left}.pkc-tr-ban-link:hover{border-color:#fbbf24;background:rgba(251,191,36,0.26)}:root[data-theme="light"] .pkc-tr-ban-link{border-color:rgba(217,119,6,0.5);background:rgba(245,158,11,0.14)}:root[data-theme="light"] .pkc-tr-ban-link:hover{background:rgba(245,158,11,0.26)}.pkc-tr-waves{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.pkc-tr-wave-btn{appearance:none;padding:3px 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.05);color:inherit;font:inherit;font-size:11px;font-weight:600;cursor:pointer}.pkc-tr-wave-btn.is-on{background:rgba(99,179,237,0.24);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-wave-btn{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}:root[data-theme="light"] .pkc-tr-wave-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-btn.is-apply{background:rgba(92,214,157,0.2);border-color:rgba(92,214,157,0.65);color:#a7f3d0}.pkc-tr-btn.is-apply:hover{background:rgba(92,214,157,0.32);border-color:#34d399}.pkc-tr-btn:disabled{opacity:0.55;cursor:not-allowed}:root[data-theme="light"] .pkc-tr-btn.is-apply{background:rgba(16,185,129,0.14);border-color:#059669;color:#047857}.pkc-tr-chk{display:inline-flex;align-items:center;gap:3px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.28);background:rgba(255,255,255,0.04);font-size:11px;font-weight:600;line-height:1.3;color:inherit;cursor:pointer;white-space:normal;user-select:none}.pkc-tr-chk input{margin:0;width:13px;height:13px;accent-color:#3b82f6;cursor:pointer}.pkc-tr-chk[hidden]{display:none}:root[data-theme="light"] .pkc-tr-chk{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}.pkc-tr-ban-alert.is-growth{border-color:rgba(56,189,248,0.62);background:rgba(14,165,233,0.13);color:#e0f2fe}.pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#7dd3fc}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth{border-color:#0284c7;background:rgba(14,165,233,0.09);color:#0c4a6e}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#0369a1}.pkc-tr-ban-alert.is-bloc-nuke{border-color:rgba(251,146,60,0.85);background:rgba(234,88,12,0.16);color:#ffedd5}.pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#fdba74}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke{border-color:#ea580c;background:rgba(249,115,22,0.12);color:#7c2d12}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#c2410c}.pkc-tr-tag.is-growth{background:rgba(56,189,248,0.2);color:#7dd3fc}.pkc-tr-tag.is-bloc-ban{background:rgba(249,115,22,0.24);color:#fdba74}:root[data-theme="light"] .pkc-tr-tag.is-growth{background:rgba(2,132,199,0.13);color:#0369a1}:root[data-theme="light"] .pkc-tr-tag.is-bloc-ban{background:rgba(234,88,12,0.14);color:#c2410c}.pkc-tr-plate-tip{padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(147,197,253,0.12);border:1px solid rgba(147,197,253,0.35);color:#bfdbfe}:root[data-theme="light"] .pkc-tr-plate-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.28);color:#1e40af}.pkc-ug-start-tip{box-sizing:border-box;font-family:${fontFamily};margin:0 12px 8px;padding:5px 10px;border-radius:6px;border:1px solid rgba(99,179,237,0.32);background:rgba(15,23,42,0.72);color:#cbd5e1;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.pkc-ug-start-tip[hidden],.ug-bay:not(.idle):not(.run) .pkc-ug-start-tip{display:none !important}.pkc-ug-start-tip.is-run{border-color:rgba(92,214,157,0.38);background:rgba(6,78,59,0.25)}:root[data-theme="light"] .pkc-ug-start-tip.is-run{border-color:rgba(5,150,105,0.35);background:rgba(16,185,129,0.08);color:#065f46}.pkc-ug-plan-bays{display:flex;flex-direction:column;gap:8px}.pkc-ug-plan-bay{padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.035);display:flex;flex-direction:column;gap:6px}:root[data-theme="light"] .pkc-ug-plan-bay{background:#ffffff;border-color:rgba(15,23,42,0.14)}.pkc-ug-plan-bay-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;font-size:12px}.pkc-ug-plan-locks{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}.pkc-ug-plan-lock-lbl{font-size:11px;color:#9ca3af;font-weight:600}:root[data-theme="light"] .pkc-ug-plan-lock-lbl{color:#4b5563}.pkc-ug-plan-bay.is-ignored{opacity:0.68}.pkc-ug-start-tip.is-evt{margin:6px 0 0}:root[data-theme="light"] .pkc-ug-start-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.26);color:#1e3a8a}@media (max-width: 900px),(max-height: 780px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(34dvh,256px);overflow-y:auto;overscroll-behavior:contain;padding-right:2px;scrollbar-width:thin}}@media (max-width: 900px){.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip}}@media (max-width: 640px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(24dvh,180px)}.pkc-tr-panel{padding:7px 9px;gap:6px}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-head{flex-wrap:nowrap}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-title-wrap{flex:1 1 0}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-ctrl{width:auto;margin-left:auto;flex:none}.pkc-tr-ctrl{width:100%;gap:4px}.pkc-tr-select{max-width:100%;flex:1 1 100%;height:28px}.pkc-tr-btn,.pkc-tr-strategy{height:27px;font-size:11px}.pkc-tr-strategy{max-width:100%}.pkc-tr-strat-label{padding:0 5px}.pkc-tr-strat-opt{padding:0 6px;font-size:11px}.pkc-tr-btn.is-apply{min-height:28px;height:auto;padding:4px 9px;max-width:100%;white-space:normal;text-align:center}#pkc-ug-planner .pkc-tr-metrics .pkc-tr-btn.is-apply{flex:1 1 100%}.pkc-tr-chk{min-height:27px;height:auto;font-size:11px;max-width:100%}.pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pkc-tr-card{padding:5px 6px;gap:3px}.pkc-tr-spr{width:26px;height:26px}.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip;margin:0 8px 6px;padding:5px 8px;font-size:11.5px}.pkc-ug-start-tip.is-evt{margin:4px 0 0}}@media (max-width: 330px){.pkc-tr-cards{grid-template-columns:minmax(0,1fr)}}.pkc-mz-chip{appearance:none;cursor:pointer;flex:none}.pkc-mz-chip[hidden],#pkc-mz-pop[hidden]{display:none !important}.pkc-mz-chip:hover,.pkc-mz-chip[aria-expanded="true"]{border-color:rgba(192,132,252,.7)}.pkc-mz-chip:focus-visible{outline:2px solid #c084fc;outline-offset:2px}#pkc-mz-pop{position:fixed;z-index:2147483004;width:min(860px,calc(100vw - 16px));margin:0;overflow:auto;overscroll-behavior:contain;background:#121827;box-shadow:0 14px 36px rgba(0,0,0,.55)}:root[data-theme="light"] #pkc-mz-pop{background:#f8fafc;box-shadow:0 14px 34px rgba(15,23,42,.22)}html.sleeping #pkc-mz-pop{display:none !important}.pkc-mz-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.pkc-mz-top>b{font-size:14px}.pkc-mz-sp{flex:1}.pkc-mz-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.pkc-mz-col{display:flex;flex-direction:column;gap:7px;min-width:0}.pkc-mz-hd{display:flex;align-items:baseline;gap:8px;font-size:13px}.pkc-mz-rate{font-size:16px;font-weight:800;color:#fbbf24}.pkc-mz-rate.is-good{color:#5cd69d}.pkc-mz-rate.is-bad{color:#fc8181}:root[data-theme="light"] .pkc-mz-rate{color:#b45309}:root[data-theme="light"] .pkc-mz-rate.is-good{color:#059669}:root[data-theme="light"] .pkc-mz-rate.is-bad{color:#dc2626}#pkc-mz-pop .pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.pkc-mz-best{display:flex;flex-direction:column;gap:6px;padding-top:7px;border-top:1px solid rgba(148,163,196,.25)}.pkc-mz-best .pkc-tr-global{margin:0;padding:0;border:0;background:none}@media (max-width:640px){.pkc-mz-cols{grid-template-columns:minmax(0,1fr)}}@media (min-width:761px){#pkc-team-rec-screen [data-mz-go]{display:none !important}}`
 ;(documentRef.head||documentRef.documentElement).appendChild(styleElement)
 }
 
@@ -25567,7 +25587,46 @@ refreshLiveBansForPanel("evt")
 return panel
 }
 
+const BLOCK_ZH={atk:"攻击",def:"防御",spa:"特攻",spd:"特防",spe:"速度"}
+function buildOwnMaxHtml(rec,saveState,gameData,moveNamesZh){
+const rate=(Number(rec?.win_rate)||0)*100
+if(!(rate>0))return`<section class="pkc-tr-global"><div class="pkc-tr-hint">用你现有的宝可梦全部练满也还打不过这一档，需要先抓新的宝可梦。</div></section>`
+const live=new Map()
+for(const m of savePrepView(saveState).mons)if(m?.uid)live.set(String(m.uid),m)
+const perMon=rec.sim?.per_mon_stats||[]
+let ready=true
+const cards=rec.team.map((mon,idx)=>{
+const own=live.get(String(mon.source_uid||String(mon.uid||"").replace(/:unequip$/,"")))
+const tags=[]
+if(own){
+const main=Object.entries(mon.taste?.up||{}).sort((a,b)=>b[1] - a[1])[0]
+if(main&&main[1]>=25&&!((Number(own.taste?.up?.[main[0]])||0)>=24.5))tags.push(`<span class="pkc-tr-tag is-growth">方块喂满${BLOCK_ZH[main[0]]||""}</span>`)
+}
+for(const key of Array.isArray(mon.ban)?mon.ban:[])if(!(own?.ban||[]).includes(key))tags.push(`<span class="pkc-tr-tag is-ban">禁:${esc(moveNamesZh[key]||key)}</span>`)
+let html=buildMonCardHtml(mon,idx,{
+gd:gameData,
+partyUids:new Set(),
+liveBansByUid:{},
+liveMonByUid:live,
+moveNamesZh,
+readOnly:true,
+isWorldBoss:false,
+isBloc:false,
+activeBanAlert:null,
+subTextOverride:`输出 ${Math.round((Number(mon.damage_share??perMon[idx]?.damage_share)||0)*100)}%`
+})
+const grows=html.includes("需补:")
+if(tags.some(t=>t.includes("is-growth"))||grows)ready=false
+if(!own||(!tags.length&&!grows))tags.unshift(own?`<span class="pkc-tr-tag is-owned">已经够了</span>`:"")
+return html.replace('<div class="pkc-tr-tags">','<div class="pkc-tr-tags">' + tags.join(""))
+}).join("")
+return`<section class="pkc-tr-global"><div class="pkc-tr-hint">${ready?"这队不用再练。":"只用你已有的宝可梦（形态、闪光都按现在的算），标签是还差的练度；标「已经够了」的不用再动。"}</div><div class="pkc-tr-cards">${cards}</div></section>`
+}
 function renderGlobalRefHtml(slotState,saveState,gameData,moveNamesZh){
+if(slotState.stageReq?.globalMeta?.own){
+const top=slotState.globalResult?.recommendations?.[0]
+return top?`<div class="pkc-tr-hint">你现有的宝可梦练满后，最高胜率 <b>${((Number(top.win_rate)||0)*100).toFixed(1)}%</b></div>${buildOwnMaxHtml(top,saveState,gameData,moveNamesZh)}`:""
+}
 const globalTopRec=slotState.globalResult?.recommendations?.[0]
 if(!globalTopRec)return""
 const globalWinRate=Number(globalTopRec.win_rate)||0
@@ -25577,13 +25636,11 @@ return`<section class="pkc-tr-global"><div class="pkc-tr-global-hd"><span class=
 }
 
 const exactBySpecies=new Map()
-const shinyBySpecies=new Map()
 const familyByBase=new Map()
 for(const mon of Array.isArray(saveState?.mons)?saveState.mons:[]){
 if(!mon||!Number.isInteger(mon.id)||mon.id<=0)continue
 const level=Math.max(1,Math.min(100,Math.floor(+mon.level||1)))
 if(level>(exactBySpecies.get(mon.id)||0))exactBySpecies.set(mon.id,level)
-if(mon.shiny&&level>(shinyBySpecies.get(mon.id)||0))shinyBySpecies.set(mon.id,level)
 const baseId=core.baseSpeciesId(mon.id,gameData)
 if(baseId>0&&level>(familyByBase.get(baseId)||0))familyByBase.set(baseId,level)
 }
@@ -25603,14 +25660,13 @@ const bans=Array.isArray(mon.ban)?mon.ban:[]
 const banTagsHtml=bans.map(moveKey=>`<span class="pkc-tr-tag is-ban">禁:${esc(moveNamesZh[moveKey]||moveKey)}</span>`).join("")
 const exactLevel=exactBySpecies.get(mon.id)||0
 const familyLevel=exactLevel?0:familyByBase.get(core.baseSpeciesId(mon.id,gameData))||0
-const shinyLevel=mon.shiny?shinyBySpecies.get(mon.id)||0:0
-const ownershipTag=shinyLevel?`<span class="pkc-tr-tag is-owned">已有✦ Lv.${shinyLevel}</span>`:exactLevel?`<span class="pkc-tr-tag is-owned">已有 Lv.${exactLevel}${mon.shiny?"，缺闪光":""}</span>`:familyLevel?`<span class="pkc-tr-tag is-family">已有同系 Lv.${familyLevel}</span>`:`<span class="pkc-tr-tag is-missing">待获取</span>`
+const ownershipTag=exactLevel?`<span class="pkc-tr-tag is-owned">已有 Lv.${exactLevel}</span>`:familyLevel?`<span class="pkc-tr-tag is-family">已有同系 Lv.${familyLevel}</span>`:`<span class="pkc-tr-tag is-missing">待获取</span>`
 return`<div class="pkc-tr-card is-global">
                         <div class="pkc-tr-card-top">
                             <img class="pkc-tr-spr" src="${esc(art.still)}" data-fb="${esc(art.fb)}" alt="">
                             <div class="pkc-tr-card-meta">
-                                <span class="pkc-tr-card-name">${esc(dexCode)} ${esc(nameZh)}${mon.shiny?" ✦":""}</span>
-<span class="pkc-tr-card-sub"><span>目标 Lv.${mon.level}</span>${rankTag?`<span>${esc(rankTag)}</span>`:""}<span>输出 ${damagePct}%</span></span>
+                                <span class="pkc-tr-card-name">${esc(dexCode)} ${esc(nameZh)}</span>
+                                <span class="pkc-tr-card-sub"><span>目标 Lv.${mon.level}</span>${rankTag?`<span>${esc(rankTag)}</span>`:""}<span>输出 ${damagePct}%</span></span>
                             </div>
                         </div>
                         <div class="pkc-tr-tags">${ownershipTag}${banTagsHtml}</div>
@@ -26600,7 +26656,7 @@ const errHtml=errPct>=0.1?`<span title="按 ${simRuns} 场模拟估算的 95% �
 const roundsText=Number(topRec.avg_rounds||0).toFixed(1)
 const strategyBadge=slotState.stageReq?.strategy==="speed"?`<span>策略 <b>速杀</b></span>`:""
 const metricsHtml=reqMode==="recommend_raid"?`<div class="pkc-tr-metrics"><span>模拟胜率 <b>${winPct}%</b></span>${errHtml}<span>平均 ${roundsText} 回合</span>${strategyBadge}<span>${raidBotText}</span></div>`:`<div class="pkc-tr-metrics"><span>模拟胜率 <b>${winPct}%</b></span>${errHtml}<span>平均剩余 HP ${((topRec.avg_remaining_hp_pct||0)*100).toFixed(0)}%</span><span>平均 ${roundsText} 回合</span>${strategyBadge}</div>`
-const lowWinHtml=winRate<core.LOW_WIN_RATE_THRESHOLD?`<div class="pkc-tr-msg is-warn">当前宝可梦池最高模拟胜率仅 ${winPct}%（低于 5%），下方附全局培养参考阵容。</div>`:""
+const lowWinHtml=winRate<core.LOW_WIN_RATE_THRESHOLD?`<div class="pkc-tr-msg is-warn">当前宝可梦池最高模拟胜率仅 ${winPct}%（低于 5%），下方附培养参考阵容。</div>`:""
 const emptyFriendsHtml=reqMode==="recommend_raid"&&slotState.stageReq?.modeMeta?.subMode==="shiny"&&slotState.stageReq?.modeMeta?.raidRegionDone&&slotState.stageReq?.modeMeta?.raidBorrowMode==="max"&&Number(slotState.stageReq?.modeMeta?.friendPoolCount)===0?`<div class="pkc-tr-msg">当前暂无可借用的好友宝可梦（未登录同步好友列表或今日外借额度已用尽），已按纯自有阵容推荐。</div>`:""
 const perMonStats=topRec.sim?.per_mon_stats||[]
 const growthInfo=slotState.result?.growth_info||null
@@ -27216,7 +27272,7 @@ runRecommendation("tower",selectedTowerSpec,towerSearchDepth)
 }
 
 // ===== 顶栏：周二超级团体战推荐，第一级和✦异色同时算、同时显示 =====
-const MEGA_CHIP_STORE_KEY="pkc_mz_chip_v2"
+const MEGA_CHIP_STORE_KEY="pkc_mz_chip_v3"
 const megaChip={button:null,pop:null,open:false,zone:0,growth:false,plain:{},grown:{},sig:"",at:0,running:false,progress:"",again:false,token:0,msg:"",shown:false,timer:0}
 function megaChipWindow(){
 const known=readMegaSchedule().filter(w=>w.boss)
@@ -27277,6 +27333,7 @@ megaChip.msg=""
 megaChip.progress="0%"
 renderMegaChip()
 const fresh={}
+const maxReqs={}
 try{
 const jobs=MEGA_PREP_TIERS.map(x=>x[0])
 for(let i=0;i<jobs.length;i++){
@@ -27299,8 +27356,8 @@ if(grow&&plain?.team?.length)stageReq.recommendReq.base_hint=plain.team.map(m=>(
 const res=await bridge.runRecommend({
 kind:"megachip",
 recommendReq:stageReq.recommendReq,
-globalRecommendReq:stageReq.globalRecommendReq,
-lowWinThreshold:0.95,
+globalRecommendReq:null,
+lowWinThreshold:0,
 liveBansByUid:stageReq.liveBansByUid,
 moveNamesZh:catalog.move_names_zh||{},
 compareRuns:stageReq.recommendReq.search?.final_runs||80,
@@ -27319,7 +27376,8 @@ if(!isModuleEnabled||token!==megaChip.token)return
 const rec=res.result?.recommendations?.[0]||null
 if(!rec)throw new Error("没有算出阵容。")
 if(Number(rec.win_rate)>0)rememberBestTeam(slotLike,"stable",rec.team)
-fresh[tier]={rec,ban:res.banAlert||null,growth:res.result?.growth_info||null,global:res.globalResult?.recommendations?.[0]?{recommendations:[res.globalResult.recommendations[0]]}:null,globalMeta:stageReq.globalMeta||null}
+fresh[tier]={rec,ban:res.banAlert||null,growth:res.result?.growth_info||null}
+maxReqs[tier]=stageReq.globalRecommendReq
 }
 megaChip.ranZone=zoneId
 megaChip.sig=sig
@@ -27328,11 +27386,41 @@ if(grow)megaChip.grown=fresh
 else{
 megaChip.plain=fresh
 saveMegaChip()
+// 第二步：现有宝可梦练满后能到多少（已经很稳的档位不用算）
+for(const tier of jobs){
+const cell=fresh[tier]
+if(!maxReqs[tier]||Number(cell.rec.win_rate)>=0.95){
+cell.max=null
+continue
+}
+megaChip.phase=tier
+megaChip.progress="0%"
+renderMegaChip()
+const req={...maxReqs[tier],base_hint:cell.rec.team.map(m=>({uid:m.uid,id:m.id,level:m.level,rank:m.rank||0,ban:m.ban||[]}))}
+const more=await bridge.runRecommend({
+kind:"megachip",
+recommendReq:req,
+globalRecommendReq:null,
+lowWinThreshold:0,
+liveBansByUid:{},
+moveNamesZh:catalog.move_names_zh||{},
+onProgress:info=>{
+if(token!==megaChip.token)return
+megaChip.progress=`${Math.min(99,Math.round(Number(info?.pct)||0))}%`
+const pctElement=megaChip.pop?.querySelector?.("[data-mzp-pct]")
+if(pctElement)pctElement.textContent=megaChip.progress
+}
+})
+if(!isModuleEnabled||token!==megaChip.token)return
+cell.max=more.result?.recommendations?.[0]||null
+saveMegaChip()
+}
 }
 }catch(error){
 if(error?.name!=="AbortError")megaChip.msg=error?.message||"计算失败。"
 }finally{
 if(token===megaChip.token){
+megaChip.phase=0
 megaChip.running=false
 renderMegaChip()
 if(megaChip.again){
@@ -27387,8 +27475,10 @@ activeBanAlert:data.ban,
 subTextOverride:`输出 ${Math.round((Number(mon.damage_share??perMon[idx]?.damage_share)||0)*100)}%`
 })).join("")
 const plan=megaChip.growth&&data.growth?!data.growth.helps?`<div class="pkc-tr-msg">按现有资源，养成帮不上这一档，先别花。</div>`:buildResourcePlanHtml(data.growth,v=>`${((Number(v)||0)*100).toFixed(1)}%`):""
-const globalHtml=data.global?renderGlobalRefHtml({globalResult:data.global,stageReq:{globalMeta:data.globalMeta}},saveState,gameData,catalog.move_names_zh||{}):""
-const globalWrap=globalHtml?`<details class="pkc-mz-ref" open><summary>能打出最高胜率的队：${((Number(data.global.recommendations[0].win_rate)||0)*100).toFixed(1)}%</summary>${globalHtml}</details>`:""
+const best=megaChip.plain[tier]?.max
+const own=Number(megaChip.plain[tier]?.rec?.win_rate)||0
+const bestRate=Number(best?.win_rate)||0
+const globalWrap=megaChip.growth?"":best?bestRate<own + 0.01&&own>0?`<div class="pkc-tr-hint">这队已经是你现有宝可梦能达到的最高水平了。</div>`:`<div class="pkc-mz-best"><div class="pkc-mz-hd"><b>练满后最高</b><span class="pkc-mz-rate${bestRate>=0.8?" is-good":bestRate<0.3?" is-bad":""}">${(bestRate*100).toFixed(1)}%</span></div>${buildOwnMaxHtml(best,saveState,gameData,catalog.move_names_zh||{})}</div>`:own<0.95&&megaChip.running?`<div class="pkc-tr-hint">正在算你现有的宝可梦练满后最高能到多少…</div>`:""
 return`<section class="pkc-mz-col"><div class="pkc-mz-hd"><b>${label}</b><span class="pkc-mz-rate${rate>=80?" is-good":rate<30?" is-bad":""}">${rate.toFixed(1)}%</span></div>${plan}<div class="pkc-tr-cards">${cards}</div>${globalWrap}</section>`
 }
 function renderMegaChip(){
