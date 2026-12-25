@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.4
+// @version      2.34.1.5
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -6600,6 +6600,8 @@ const registerSpecies=sp=>{
 const type0=sp.types[0]
 const type1=sp.numTypes>1?sp.types[1]:TypeId.NONE
 sp.hasType=t=>type0===t||(sp.numTypes>1&&type1===t)
+sp.effRow=null
+sp.usableByLv=null
 sp.isLegendOrMythical=()=>sp.legendary||sp.mythical
 if(!seenSpeciesIds.has(sp.id)){
 seenSpeciesIds.add(sp.id)
@@ -6987,6 +6989,18 @@ return shinyLockedSet.has(id)
 
 effectiveness(atkType,defSp,rawFlag=false){
 if(atkType<0)return 1.0
+if(!rawFlag&&atkType<NUM_TYPES){
+const known=defSp.effRow
+if(known)return known[atkType]
+const built=new Float64Array(NUM_TYPES)
+for(let t=0;t<NUM_TYPES;t++){
+let v=typeChart[t*NUM_TYPES + defSp.types[0]]
+if(defSp.numTypes>1&&defSp.types[1]>=0)v*=typeChart[t*NUM_TYPES + defSp.types[1]]
+built[t]=v>cfg.typeEffMax?cfg.typeEffMax:v<cfg.typeEffMin?cfg.typeEffMin:v
+}
+defSp.effRow=built
+return built[atkType]
+}
 const row=atkType*NUM_TYPES
 let m=typeChart[row + defSp.types[0]]
 if(defSp.numTypes>1&&defSp.types[1]>=0){
@@ -7981,9 +7995,53 @@ const total=et*it*eff*wt*(crit?cfg.critMult:1.0)*roll
 return Math.max(1,Math.trunc(Math.floor(total)))
 }
 
+// 提速：某只宝可梦在某等级能用的伤害招式只整理一次
+function usableDamaging(gd,sp,rawLv){
+let byLv=sp.usableByLv
+if(!byLv)byLv=sp.usableByLv=new Map()
+let list=byLv.get(rawLv)
+if(!list){
+list=[]
+for(const le of sp.learnDamaging){
+if(le.level>rawLv)continue
+const mv=gd.moves[le.moveIdx]
+list.push({idx:le.moveIdx,type:mv.type,phys:mv.cat===MoveCat.PHYS,power:mv.effPower,k0:(mv.effAcc / 100.0)*(sp.hasType(mv.type)?1.5:1.0)})
+}
+byLv.set(rawLv,list)
+}
+return list
+}
+
 function pickMoveYn(gd,attSp,attSt,attRawLv,attFlv,attStatus,bans,targets,weatherMults){
 const cfg=gd.cfg
 const useBan=banIsEffective(gd,attSp,attRawLv,bans)
+if(targets.length===1&&targets[0]&&targets[0].sp){
+const t=targets[0]
+const atk=attSt.atk*statusStatMult(cfg,attStatus,0)
+const spa=attSt.spa*statusStatMult(cfg,attStatus,2)
+const def=Math.max(1.0,t.stats.def*statusStatMult(cfg,t.status,1))
+const spd=Math.max(1.0,t.stats.spd*statusStatMult(cfg,t.status,3))
+const lvK1=(2.0*attFlv) / 5.0 + 2.0
+const list=usableDamaging(gd,attSp,attRawLv)
+let best= -1
+let bestSc=0.0
+let had=false
+for(let i=0;i<list.length;i++){
+const mv=list[i]
+if(useBan&&isMoveBanned(bans,mv.idx))continue
+had=true
+const cs=0.0 + ((lvK1*mv.power*(mv.phys?atk:spa)) / (mv.phys?def:spd) / 50.0 + 2.0)*(mv.k0*weatherMults[mv.type])*gd.effectiveness(mv.type,t.sp,false)
+if(cs>bestSc){
+bestSc=cs
+best=mv.idx
+}
+}
+if(best<0){
+if(had)return makeStruggle(gd)
+return bestMoveAgainstX(gd,attSp,attRawLv,bans,t.sp)
+}
+return makeChosenMove(gd,best)
+}
 
 const attAtk=attSt.atk*statusStatMult(cfg,attStatus,0)
 const attSpa=attSt.spa*statusStatMult(cfg,attStatus,2)
@@ -8810,14 +8868,14 @@ return{changed,removed}
 					return p
 				}
 				const pickYnCached = (att, def) => {
-					if (att.spec.id === 132) return pickMoveYnSingle(gd, att, def, pb.weatherMults, true)
+ if (pb.noMvCache || att.spec.id === 132) return pickMoveYnSingle(gd, att, def, pb.weatherMults, true)
 					const p = pairCacheOf(att, def)
 					const k = att.status * 8 + def.status
 					return p.yn[k] || (p.yn[k] = pickMoveYnSingle(gd, att, def, pb.weatherMults, true))
 				}
 				const NO_KO = {found: false, dittoTransformed: false, mv: null}
 				const pickKoCached = (att, def, isAlly) => {
-					if (att.spec.id === 132) return pickGuaranteedKoMn(gd, att, def, isAlly, pb.enemyDmgMult, pb.weatherMults)
+ if (pb.noMvCache || att.spec.id === 132) return pickGuaranteedKoMn(gd, att, def, isAlly, pb.enemyDmgMult, pb.weatherMults)
 					const p = pairCacheOf(att, def)
 					const k = att.status * 8 + def.status
 					let list = p.ko[k]
@@ -10706,7 +10764,49 @@ function teamSignature(team){
 return team.map(makeMonSigKey).sort().join("|")
 }
 
-function recommendTeams(gd,battles,gauntlet,candidatePool,rawConstraints,params,opts=null){
+// 搜索写成可暂停的形式：需要一次算很多队时先把清单交出去（yield），
+// 有帮手线程就并行算好再继续，没有就照常逐个算。随机数固定，两种方式的结果完全一致。
+function runGenSync(gen){
+let step=gen.next()
+while(!step.done)step=gen.next(null)
+return step.value
+}
+async function runGenAsync(gen,evaluateJobs){
+let step=gen.next()
+while(!step.done){
+let got=null
+try{
+got=await evaluateJobs(step.value)
+}catch{}
+step=gen.next(got)
+}
+return step.value
+}
+let evalContextSeq=0
+function makeEvalContext(battles,gauntlet,seed,objectiveTeamSize,multiNonGauntlet,speedFarm){
+return{id:`${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}-${++evalContextSeq}`,battles,gauntlet,seed,es:{objectiveTeamSize,multiNonGauntlet,speedFarm}}
+}
+function evalMonKey(m){
+return`${m.uid}/${m.id}/${m.candIdx}/${m.shiny?1:0}/${m.unequipMega?1:0}/${m.level}/${m.rank}/${m.banMoves&&m.banMoves.length?m.banMoves.join("."):""}`
+}
+function orderedTeamKey(team,off,runs){
+let k=`${off}:${runs}`
+for(let i=0;i<team.length;i++)k +="|" + evalMonKey(team[i])
+return k
+}
+// 帮手线程执行的部分：参数与主搜索完全相同
+function runEvalJob(gd,ctx,prepared,team,off,runs,cutoff,stats){
+const es=cutoff> -1e17?{enableScoreCutoff:true,cutoffScore:cutoff,minWinRate: -1.0,...ctx.es}:null
+return runMonteCarlo(gd,team,ctx.battles,ctx.gauntlet,runs,ctx.seed + off,{trackMonStats:Boolean(stats),captureReplays:false,earlyStop:es,basePrepared:prepared,assumeBrought:0})
+}
+function prepareEvalContext(gd,ctx){
+return ctx.battles.map(b=>prepareBattle(gd,b,[]))
+}
+function recommendTeams(...args){
+return runGenSync(recommendTeamsGen(...args))
+}
+
+function* recommendTeamsGen(gd,battles,gauntlet,candidatePool,rawConstraints,params,opts=null){
 const t0=performance.now()
 const out={
 elapsed_ms:0.0,
@@ -11050,8 +11150,47 @@ emitProgress(10,"预评估变化技")
 const fixedPrefix=requiredMons.length
 
 				let searchRuns = 0
+				const evalCtx=makeEvalContext(battles,gauntlet,params.seed,targetTeamSize,multiNonGauntlet,speedFarm)
+				const ready=new Map()
+				const pruned=new Set()
+				const growthPenalty=team=>growth?0.12*calcTeamGrowthUnits(gd,team,growth):0.0
+				// 提前并行算好一批；被淘汰的（不可能超过当前最好成绩）只在这一批内有效
+				const prefetch=function*(teams,off,runs,cutoff= -1e18,keep=0,known=[],stats=false){
+				pruned.clear()
+				const list=[]
+				const keys=[]
+				const seen=new Set()
+				for(const t of teams){
+				const k=orderedTeamKey(t,off,runs)
+				if(seen.has(k)||(!stats&&ready.has(k)))continue
+				seen.add(k)
+				list.push(t)
+				keys.push(k)
+				}
+				if(list.length<2)return null
+				const extra=growth?list.map(growthPenalty):null
+				const got=yield{ctx:evalCtx,teams:list,off,runs,cutoff,keep,known,extra,stats,objective:r=>computeTeamObjective(r,targetTeamSize,multiNonGauntlet,speedFarm)}
+				if(!got)return null
+				if(stats)return new Map(keys.map((k,i)=>[k,got[i]]))
+				for(let i=0;i<keys.length;i++){
+				const r=got[i]
+				if(!r)continue
+				if(r.aborted)pruned.add(keys[i])
+				else ready.set(keys[i],r)
+				}
+				return null
+				}
 				const evalTeamFast = (team, seedOff = 0,runsOverride=0,cutoffScore= -1e18,minWinRate= -1.0)=>{
 const rcnt=runsOverride>0?runsOverride:evalRuns
+if(ready.size||pruned.size){
+const key=orderedTeamKey(team,seedOff,rcnt)
+const hit=ready.get(key)
+if(hit){
+searchRuns +=hit.runs
+return[computeTeamObjective(hit,targetTeamSize,multiNonGauntlet,speedFarm) - growthPenalty(team),hit]
+}
+if(cutoffScore> -1e17&&pruned.has(key))return[-1e9,{aborted:true,runs:0}]
+}
 const es=
 cutoffScore> -1e17||minWinRate>0.0
 ?{
@@ -11223,7 +11362,9 @@ const isFinalStep=step===totalSteps - 1
 const stepSeed=isFinalStep?100:100 + step
 const stepRuns=isFinalStep?evalRuns:Math.min(evalRuns,Math.max(18,Math.trunc(evalRuns / 2)))
 
+yield* prefetch(expTeams,stepSeed,stepRuns, -1e18,bw)
 const batchRes=evalBatch(expTeams,stepSeed,stepRuns, -1e18,bw)
+pruned.clear()
 const scored=[]
 const keptSigs=new Set()
 for(let i=0;i<expTeams.length;i++){
@@ -11340,7 +11481,9 @@ batchTeams.push([...cur,stage2Pool[ci]])
 }
 if(!legalCis.length)break
 const stepRuns=cur.length + 1<targetTeamSize?Math.min(evalRuns,Math.max(14,Math.trunc(evalRuns / 2))):evalRuns
+yield* prefetch(batchTeams,100,stepRuns, -1e18,1)
 const batchRes=evalBatch(batchTeams,100,stepRuns)
+pruned.clear()
 let bestCi= -1
 let bestSc= -1e9
 let bestSim=null
@@ -11432,7 +11575,9 @@ legalCis.push(ci)
 batchTeams.push(trial)
 }
 let bestSc=pt.score + 1e-6
+yield* prefetch(batchTeams,100,evalRuns,bestSc,1,[bestSc])
 const batchRes=evalBatch(batchTeams,100,0,bestSc)
+pruned.clear()
 let bestCi= -1
 let bestSim=null
 for(let i=0;i<legalCis.length;i++){
@@ -11620,7 +11765,9 @@ tryPushPair(sLeg,sReg,extRegs[j],extLegs[i])
 const pairSeed=220 + tround
 const[refSc]=evalTeamFast(bestT.team,pairSeed)
 let bestSc=refSc + 0.05
+yield* prefetch(pairTeams,pairSeed,evalRuns,bestSc,1,[bestSc])
 const pairRes=evalBatch(pairTeams,pairSeed,0,bestSc)
+pruned.clear()
 let bestIdx= -1
 for(let i=0;i<pairTeams.length;i++){
 if(pairRes[i][0]>bestSc){
@@ -11740,40 +11887,51 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 					c.banKeys = idxs.map(x => gd.moves[x].key)
 					return c
 				}
-				const tuneBans = (team, runs, off) => {
+				const notInMemo=(teams,off,runs)=>teams.filter(t=>!memo.has(`${off}:${runs}:${fullSig(t)}`))
+				const tuneBans = function*(team, runs, off) {
 					let cur = team.slice()
 					let [curSc, curSim] = evalMemo(cur, off, runs)
-					const tryTeam = trial => {
-						const [sc, sim] = evalMemo(trial, off, runs, curSc + 0.7)
-						if (sc > curSc + 0.7) {
-							cur = trial
-							curSc = sc
-							curSim = sim
-							return true
-						}
-						return false
+					const trialOf = op => {
+						const m = cur[op.mi]
+						let bans
+						if (op.kind === "all") {
+							if (m.banMoves.length >= op.st.length) return null
+							bans = op.st
+						} else if (op.kind === "none") {
+							if (!m.banMoves.length) return null
+							bans = []
+						} else bans = m.banMoves.includes(op.idx) ? m.banMoves.filter(x => x !== op.idx) : [...m.banMoves, op.idx]
+						const t = cur.slice()
+						t[op.mi] = withBans(m, bans)
+						return t
 					}
 					for (let pass = 0; pass < 2; pass++) {
-						let changed = false
+						const ops = []
 						for (let mi = 0; mi < cur.length; mi++) {
 							const st = learnedStatusIdx(cur[mi])
 							if (!st.length) continue
-							const swapMon = m2 => {
-								const t = cur.slice()
-								t[mi] = m2
-								return t
+							if (pass === 0) ops.push({mi, st, kind: "all"}, {mi, st, kind: "none"})
+							if (st.length > 1) for (const idx of st) ops.push({mi, st, kind: "one", idx})
+						}
+						let changed = false
+						let aheadTo = 0
+						for (let oi = 0; oi < ops.length; oi++) {
+							if (oi >= aheadTo) {
+								aheadTo = Math.min(ops.length, oi + 16)
+								yield* prefetch(notInMemo(ops.slice(oi, aheadTo).map(trialOf).filter(Boolean), off, runs), off, runs, curSc + 0.7)
 							}
-							if (pass === 0) {
-								if (cur[mi].banMoves.length < st.length && tryTeam(swapMon(withBans(cur[mi], st)))) changed = true
-								if (cur[mi].banMoves.length && tryTeam(swapMon(withBans(cur[mi], [])))) changed = true
-							}
-							if (st.length > 1) {
-								for (const idx of st) {
-									const has = cur[mi].banMoves.includes(idx)
-									if (tryTeam(swapMon(withBans(cur[mi], has ? cur[mi].banMoves.filter(x => x !== idx) : [...cur[mi].banMoves, idx])))) changed = true
-								}
+							const trial = trialOf(ops[oi])
+							if (!trial) continue
+							const [sc, sim] = evalMemo(trial, off, runs, curSc + 0.7)
+							if (sc > curSc + 0.7) {
+								cur = trial
+								curSc = sc
+								curSim = sim
+								changed = true
+								aheadTo = oi + 1
 							}
 						}
+						pruned.clear()
 						if (!changed) break
 					}
 					return {team: cur, sc: curSc, sim: curSim}
@@ -11829,7 +11987,9 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 						}
 					}
 					const isPerfect = sim => !speedFarm && sim.win_rate >= 0.9999 && sim.stall_rate <= 0.0
-					const scored = starts.map(team => tuneBans(team, R2, 700))
+					yield* prefetch(notInMemo(starts, 700, R2), 700, R2)
+const scored = []
+for (const team of starts) scored.push(yield* tuneBans(team, R2, 700))
 					scored.sort((a, b) => b.sc - a.sc)
 					const climbs = Math.min(scored.length, refineCfg.climbs || 3)
 					for (let si = 0; si < climbs; si++) {
@@ -11847,7 +12007,21 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 							const top = []
 							const floorSc = curA - (refineCfg.slack || 6)
 							const keep = refineCfg.keep || 4
-							for (let i = 0; i < list.length; i++) {
+{
+const ahead = []
+const known = []
+for (let i = 0; i < list.length; i++) {
+const m = stage2Pool[list[i]]
+if (isSamePoolCand(m, cur.team[slot]) || !canAddToTeam(gd, cur.team, m, constraints, slot)) continue
+const trial = cur.team.slice()
+trial[slot] = m
+const hit = memo.get(`100:${R1}:${fullSig(trial)}`)
+if (hit) known.push(hit[0])
+else ahead.push(trial)
+}
+yield* prefetch(ahead, 100, R1, floorSc, keep, known)
+}
+for (let i = 0; i < list.length; i++) {
 								const m = stage2Pool[list[i]]
 								if (isSamePoolCand(m, cur.team[slot])) continue
 								if (!canAddToTeam(gd, cur.team, m, constraints, slot)) continue
@@ -11861,8 +12035,23 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 								if (top.length > keep) top.length = keep
 							}
 							let best = null
-							let bestSc = cur.sc + 0.4
-							for (const t of top) {
+let bestSc = cur.sc + 0.4
+pruned.clear()
+{
+const ahead = []
+for (const t of top) {
+ahead.push(t.trial)
+const m = t.trial[slot]
+const st = learnedStatusIdx(m)
+if (st.length) {
+const alt = t.trial.slice()
+alt[slot] = m.banMoves.length ? withBans(m, []) : withBans(m, st)
+ahead.push(alt)
+}
+}
+yield* prefetch(notInMemo(ahead, 700, R2), 700, R2, bestSc, 1, [bestSc])
+}
+for (const t of top) {
 								const variants = [t.trial]
 								const m = t.trial[slot]
 								const st = learnedStatusIdx(m)
@@ -11886,7 +12075,8 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 								curA = evalMemo(cur.team, 100, R1)[0]
 								idle = 0
 							} else idle++
-							emitProgress(70 + ((si + (step + 1) / maxSteps) / climbs) * 12, "精修阵容")
+pruned.clear()
+emitProgress(70 + ((si + (step + 1) / maxSteps) / climbs) * 12, "精修阵容")
 						}
 					}
 					// 复核：换一组随机数、更多场次，只在差距可信时才换掉原队
@@ -11900,9 +12090,10 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 						const [sc, sim] = evalMemo(team, 900, R3)
 						verify.push({team, score: sc, sim})
 					}
-					for (let i = 0; i < Math.min(scored.length, 3); i++) {
-						addVerify(scored[i].team)
-						if (i < 2) addVerify(tuneBans(scored[i].team, Math.max(R2, 200), 750).team)
+					yield* prefetch(notInMemo(scored.slice(0, 3).map(x => x.team), 900, R3), 900, R3)
+for (let i = 0; i < Math.min(scored.length, 3); i++) {
+addVerify(scored[i].team)
+if (i < 2) addVerify((yield* tuneBans(scored[i].team, Math.max(R2, 200), 750)).team)
 						emitProgress(82 + i, "复核候选阵容")
 					}
 										const keepSig = seedTeamsMapped.length ? teamSignature(seedTeamsMapped[0]) : ""
@@ -11930,6 +12121,7 @@ if((keepClassic||!finalists.length)&&params.beamWidth>1&&poolTeams.length>1){
 const verifyCount=Math.min(poolTeams.length,Math.max(4,internalTopK))
 if(verifyCount>1){
 const verifyRuns=Math.max(evalRuns*2,80)
+yield* prefetch(poolTeams.slice(0,verifyCount).map(p=>p.team),150,verifyRuns)
 for(let idx=0;idx<verifyCount;idx++){
 const[vsc,vsr]=evalTeamFast(poolTeams[idx].team,150,verifyRuns)
 poolTeams[idx].score=vsc
@@ -12185,6 +12377,16 @@ if (fixedPrefix === 0 && !(refineActive && anyBoss)) {
 for(let fi=0;fi<finalists.length;fi++){
 const team=finalists[fi]
 if(team.length<2)continue
+{
+const ahead=[team.slice()]
+for(let k=1;k<team.length;k++){
+const t=team.slice()
+t[0]=team[k]
+t[k]=team[0]
+ahead.push(t)
+}
+yield* prefetch(ahead,leadOff,leadRuns)
+}
 let[baseLeadSc]=evalTeamFast(team, leadOff, leadRuns)
 let bestSlot=0
 let bestLeadSc=baseLeadSc
@@ -12235,9 +12437,10 @@ team[0]=tmp
 
 const finalRuns=Math.max(evalRuns,params.finalRuns)
 emitProgress(92,"高精度胜率复核")
+const finalReady=params.captureReplay?null:yield* prefetch(finalists,0,finalRuns, -1e18,0,[],true)
 for(let fi=0;fi<finalists.length;fi++){
 const team=finalists[fi]
-const sim=runMonteCarlo(gd,team,battles,gauntlet,finalRuns,params.seed,{
+const sim=finalReady?.get(orderedTeamKey(team,0,finalRuns))||runMonteCarlo(gd,team,battles,gauntlet,finalRuns,params.seed,{
 trackMonStats:true,
 captureReplays:params.captureReplay,
 basePrepared:prepared
@@ -12515,8 +12718,8 @@ return(m.origLevel>=1&&m.level>m.origLevel)||(m.origRank>=0&&m.rank>m.origRank)
 return{perMon,share,gemShare,touched}
 }
 
-function planGrowthWithResources(ctx){
-const{gd,battles,gauntlet,pool,constraints,sp,baseTeam,growthLevelCap,onProgress}=ctx
+function* planGrowthWithResources(ctx){
+const{gd,battles,gauntlet,pool,constraints,sp,baseTeam,baseWin,growthLevelCap,onProgress}=ctx
 const res=sp.growth.resources
 const speedFarm=Boolean(sp.speedFarm)
 const multi=!gauntlet&&battles.length>1
@@ -12532,16 +12735,54 @@ const size=baseTeam.length
 let runsUsed=0
 const memo=new Map()
 const sigOf=team=>team.map(m=>`${m.uid}#${m.level}/${m.rank}#${(m.banMoves||[]).slice().sort((a,b)=>a - b).join(".")}`).sort().join("|")
-const evalTeam=(team,off,runs)=>{
+const evalCtx=makeEvalContext(battles,gauntlet,sp.seed,size,multi,speedFarm)
+const objective=r=>computeTeamObjective(r,size,multi,speedFarm)
+const pruned=new Set()
+const evalTeam=(team,off,runs,cutoff= -1e18)=>{
 const key=`${off}:${runs}:${sigOf(team)}`
 let hit=memo.get(key)
 if(!hit){
-const r=runMonteCarlo(gd,team,battles,gauntlet,runs,sp.seed + off,{trackMonStats:false,basePrepared:prepared})
+if(cutoff> -1e17&&pruned.has(key))return[-1e9,null]
+const r=runEvalJob(gd,evalCtx,prepared,team,off,runs,cutoff,false)
 runsUsed +=r.runs
-hit=[computeTeamObjective(r,size,multi,speedFarm),r]
+if(r.aborted)return[-1e9,null]
+hit=[objective(r),r]
 memo.set(key,hit)
 }
 return hit
+}
+const prefetch=function*(teams,off,runs,cutoff= -1e18,keep=0,extra=null){
+pruned.clear()
+const list=[]
+const keys=[]
+const more=[]
+const known=[]
+const seen=new Set()
+teams.forEach((t,i)=>{
+const k=`${off}:${runs}:${sigOf(t)}`
+if(seen.has(k))return
+seen.add(k)
+const hit=memo.get(k)
+if(hit){
+known.push(hit[0] - (extra?extra[i]:0))
+return
+}
+list.push(t)
+keys.push(k)
+if(extra)more.push(extra[i])
+})
+if(list.length<2)return
+const got=yield{ctx:evalCtx,teams:list,off,runs,cutoff,keep,known,extra:extra?more:null,stats:false,objective}
+if(!got)return
+for(let i=0;i<keys.length;i++){
+const r=got[i]
+if(!r)continue
+if(r.aborted)pruned.add(keys[i])
+else{
+runsUsed +=r.runs
+memo.set(keys[i],[objective(r),r])
+}
+}
 }
 const payOf=team=>payGrowthPlan(gd,team,res)
 // 代价分：花掉的家底比例越大、动的宝可梦越多，要求的提升就越大
@@ -12602,7 +12843,7 @@ const cs=computeCandidateScores(gd,prepared,bench,size)
 benchTop=bench.map((m,i)=>({m,s:cs[i].analytical_score})).sort((a,b)=>b.s - a.s).slice(0,sp.beamWidth>=3?26:16).map(x=>x.m)
 }
 const S1=100
-const climb=(start,from,to)=>{
+const climb=function*(start,from,to){
 let cur=start
 let pay=payOf(cur)
 if(!pay)return null
@@ -12635,15 +12876,31 @@ push(team,"swap")
 if(!trials.length)break
 const[curFast]=evalTeam(cur,2000,40)
 const curFastVal=curFast - fee(pay)
-for(const t of trials)t.v=evalTeam(t.team,2000,40)[0] - t.f
+// 只需要前 6 名：不可能进前 6 的提前停算，不影响结果
+const floorV=curFastVal - 4
+yield* prefetch(trials.map(t=>t.team),2000,40,floorV,6,trials.map(t=>t.f))
+const best6=[]
+for(const t of trials){
+const cut=best6.length>=6?Math.max(floorV,best6[5]):floorV
+t.v=evalTeam(t.team,2000,40,cut + t.f)[0] - t.f
+if(t.v>cut){
+best6.push(t.v)
+best6.sort((a,b)=>b - a)
+if(best6.length>6)best6.length=6
+}
+}
+pruned.clear()
 trials.sort((a,b)=>b.v - a.v)
+const finals=trials.slice(0,6).filter(t=>t.v>=floorV)
+yield* prefetch(finals.map(t=>t.team),2100,160,val + 0.6,1,finals.map(t=>t.f))
 let best=null
 for(const t of trials.slice(0,6)){
 if(t.v<curFastVal - 4)break
-const[s2,r2]=evalTeam(t.team,2100,160)
+const[s2,r2]=evalTeam(t.team,2100,160,(best?Math.max(best.v2,val + 0.6):val + 0.6) + t.f)
 const v2=s2 - t.f
 if(v2>val + 0.6&&(!best||v2>best.v2))best={...t,s2,r2,v2}
 }
+pruned.clear()
 onProgress?.(from + ((to - from)*(step + 1)) / limit,"计算最划算的养成")
 if(!best)break
 cur=best.team
@@ -12663,7 +12920,9 @@ const grown=pool.map(m=>{
 const g=bestOf.get(m.uid)
 return g?withState(m,g.level,g.rank):cloneMonSpec(m)
 })
-const alt=recommendTeams(gd,battles,gauntlet,grown,constraints,{...sp,growth:null,refine:null,finalRuns:100,seedTeams:[]},{onProgress:onProgress?i=>onProgress(48 + (Number(i?.pct)||0)*0.16,"养成后 · 组队"):null}).recommendations[0]
+const alt=(yield* recommendTeamsGen(gd,battles,gauntlet,grown,constraints,{...sp,growth:null,refine:null,finalRuns:100,seedTeams:[]},{onProgress:onProgress?i=>onProgress(48 + (Number(i?.pct)||0)*0.16,"养成后 · 组队"):null})).recommendations[0]
+// 每只都按单独养得起的上限拉满仍然一场不赢、而且差得很远：整队一起养更不可能，直接结束
+if(alt&&baseWin<=0&&alt.sim.win_rate<=0&&alt.sim.avg_enemy_remaining_hp_pct>0.25)return{team:baseTeam,steps:[],startRate:0,runsUsed}
 if(alt){
 let team=alt.team.map(cloneMonSpec)
 for(let guard=0;guard<size&&!payOf(team);guard++){
@@ -12689,12 +12948,12 @@ if(payOf(team))starts.push(team)
 }
 }
 let best=null
-starts.forEach((s,k)=>{
-const r=climb(s,64 + k*15,79 + k*15)
-if(!r)return
+for(let k=0;k<starts.length;k++){
+const r=yield* climb(starts[k],64 + k*15,79 + k*15)
+if(!r)continue
 r.check=evalTeam(r.team,2300,500)[0] - fee(r.pay)
 if(!best||r.check>best.check)best=r
-})
+}
 if(!best)return null
 // 把等级压到刚好够用
 let team=best.team
@@ -12728,6 +12987,11 @@ const steps=[]
 let state=stepTeam
 const left=new Set(grownIdx)
 while(left.size){
+yield* prefetch([...left].map(i=>{
+const t=state.slice()
+t[i]=team[i]
+return t
+}),2500,200)
 let pick= -1
 let pickV= -1e18
 for(const i of left){
@@ -12749,6 +13013,37 @@ return{team,steps,startRate,runsUsed}
 }
 
 function recommendFromRequest(gd,req,opts=null){
+return runGenSync(recommendFromRequestGen(gd,req,opts))
+}
+function recommendFromRequestAsync(gd,req,opts,evaluateJobs){
+return runGenAsync(recommendFromRequestGen(gd,req,opts),evaluateJobs)
+}
+// 把一支确定的队伍包装成搜索结果（重新跑一遍正式场次的模拟）
+function describeTeam(gd,team,battles,gauntlet,sp,sim=null){
+const s=sim||runMonteCarlo(gd,team,battles,gauntlet,Math.max(16,sp.evalRuns,sp.finalRuns),sp.seed,{trackMonStats:true})
+const maxShare=Math.max(0,...s.per_mon.map(p=>p.damage_share))
+const avgTaken=s.per_mon.reduce((sum,p)=>sum + p.avg_taken,0) / Math.max(1,s.per_mon.length)
+const boss=battles.some(b=>b.inZone||b.isBoss)
+return{rank:1,team,roles:team.map((_,i)=>classifyRole(s.per_mon[i],avgTaken,maxShare,boss)),sim:s,score:computeTeamObjective(s,team.length,!gauntlet&&battles.length>1,Boolean(sp.speedFarm))}
+}
+// 刚算过「不养成」的结果就直接拿来用；只要有一只对不上（等级、等阶、形态变了）就重算
+function baseFromHint(gd,hint,pool,battles,gauntlet,sp){
+if(!Array.isArray(hint)||!hint.length)return null
+const team=[]
+for(const h of hint){
+const own=pool.find(m=>m.uid===String(h?.uid||"")&&m.id===Number(h.id)&&m.level===Number(h.level)&&m.rank===Number(h.rank||0))
+if(!own)return null
+const m=cloneMonSpec(own)
+const bans=(Array.isArray(h.ban)?h.ban:[]).map(k=>gd.findMove(k)).filter(i=>i>=0)
+m.banMoves=bans
+m.banKeys=bans.map(i=>gd.moves[i].key)
+team.push(m)
+}
+const rec=describeTeam(gd,team,battles,gauntlet,sp)
+return{elapsed_ms:0,candidates_total:pool.length,shortlist_count:0,recommendations:[rec],candidate_rankings:[],search_runs:rec.sim.runs}
+}
+
+function* recommendFromRequestGen(gd,req,opts=null){
 const battles=[]
 if(Array.isArray(req.battles)){
 for(const b of req.battles)battles.push(parseBattleSpec(gd,b))
@@ -12777,12 +13072,16 @@ const gauntlet=Boolean(req.gauntlet)
 						...(opts || {}),
 						onProgress: onP ? info => onP({pct: from + ((to - from) * (Number(info?.pct) || 0)) / 100, label: `${tag}${info?.label || ""}`}) : null
 					})
-					const base = recommendTeams(gd, battles, gauntlet, pool, c, {...sp, growth: {...sp.growth, allowLevelUp: false, allowRankUp: false}}, part(0, 48, "现有等级 · "))
+					const base = baseFromHint(gd,req.base_hint,pool,battles,gauntlet,sp)||(yield* recommendTeamsGen(gd, battles, gauntlet, pool, c, {...sp, growth: {...sp.growth, allowLevelUp: false, allowRankUp: false}}, part(0, 48, "现有等级 · ")))
 					const baseTop = base.recommendations[0] || null
-					if(sp.growth.resources&&baseTop){
+					// 现在的队已经接近满胜率，养成不可能再带来看得见的提升，不用再算
+if(baseTop&&!sp.speedFarm&&baseTop.sim.win_rate>(sp.growth.resources?0.98:0.99) + 1e-9){
+growthInfo=sp.growth.resources?{mode:"resources",base_win_rate:baseTop.sim.win_rate,helps:false,as_is_win_rate:null,steps:[]}:{base_win_rate:baseTop.sim.win_rate,helps:false,as_is_win_rate:null}
+res=base
+}else if(sp.growth.resources&&baseTop){
 const capped=battles.every(b=>!b.inZone&&b.levelCap>0)?Math.max(...battles.map(b=>b.levelCap)):100
 const lvCap=sp.growth.levelCap>0?Math.min(100,sp.growth.levelCap):Math.min(100,capped)
-const plan=planGrowthWithResources({gd,battles,gauntlet,pool:pool.map(cloneMonSpec),constraints:{...c,maxLegends:c.maxLegends<0&&battles.some(b=>(b.inZone||b.kind===BattleKind.GYM)&&b.elite>0)?gd.cfg.eliteLegends:c.maxLegends},sp,baseTeam:baseTop.team,growthLevelCap:lvCap,onProgress:onP?(pct,label)=>onP({pct,label}):null})
+const plan=yield* planGrowthWithResources({gd,battles,gauntlet,pool:pool.map(cloneMonSpec),constraints:{...c,maxLegends:c.maxLegends<0&&battles.some(b=>(b.inZone||b.kind===BattleKind.GYM)&&b.elite>0)?gd.cfg.eliteLegends:c.maxLegends},sp,baseTeam:baseTop.team,baseWin:baseTop.sim.win_rate,growthLevelCap:lvCap,onProgress:onP?(pct,label)=>onP({pct,label}):null})
 const sim=plan&&plan.steps.length?runMonteCarlo(gd,plan.team,battles,gauntlet,sp.finalRuns,sp.seed,{trackMonStats:true}):null
 const quicker=sim&&sp.speedFarm&&sim.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9&&sim.avg_rounds<baseTop.sim.avg_rounds - 0.3
 const helps=Boolean(sim&&(sim.win_rate>=baseTop.sim.win_rate + 0.02||quicker))
@@ -12796,7 +13095,7 @@ res={...base,search_runs:base.search_runs + plan.runsUsed,recommendations:[{...b
 }
 }else{
 const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] : sp.seedTeams
-					res = recommendTeams(gd, battles, gauntlet, pool, c, {...sp, seedTeams: seeds}, part(48, 99, "养成后 · "))
+					res = yield* recommendTeamsGen(gd, battles, gauntlet, pool, c, {...sp, seedTeams: seeds}, part(48, 99, "养成后 · "))
 					res.search_runs += base.search_runs
 					res.elapsed_ms += base.elapsed_ms
 					const top = res.recommendations[0] || null
@@ -12817,7 +13116,7 @@ const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] 
 }
 }
 				} else {
-					res = recommendTeams(gd, battles, gauntlet, pool, c, sp, opts)
+					res = yield* recommendTeamsGen(gd, battles, gauntlet, pool, c, sp, opts)
 				}
 				return {
 					mode: "recommend",
@@ -12855,7 +13154,7 @@ candidate_rankings:res.candidate_rankings
 }
 }
 
-return{monSpecToJson,formatSimResult,isCandidateExcluded,canAddToTeam,analyticalRa,analyticalBossStatus,SPEED_FARM_MIN_WIN_RATE,SPEED_FARM_BASE_BONUS,SPEED_FARM_ROUND_CAP,SPEED_FARM_ROUND_WEIGHT,computeTeamObjective,classifyRole,computeCandidateScores,makeCandidateDedupKey,isSamePoolCand,recommendTeams,parseRecommendConstraints,parseSearchParams,recommendFromRequest}
+return{monSpecToJson,formatSimResult,isCandidateExcluded,canAddToTeam,analyticalRa,analyticalBossStatus,SPEED_FARM_MIN_WIN_RATE,SPEED_FARM_BASE_BONUS,SPEED_FARM_ROUND_CAP,SPEED_FARM_ROUND_WEIGHT,computeTeamObjective,classifyRole,computeCandidateScores,makeCandidateDedupKey,isSamePoolCand,recommendTeams,parseRecommendConstraints,parseSearchParams,recommendFromRequest,recommendFromRequestAsync,runEvalJob,prepareEvalContext}
 })()
 
 __mods["side_modes"]=(()=>{
@@ -15719,6 +16018,7 @@ const wpb=clonePreparedBattleShallow(ugPbTpl)
 wpb.spec=cloneBattleSpecForMutation(ugPbTpl.spec)
 wpb.allyInit=ugPbTpl.allyInit
 wpb.hasTeamCache=ugPbTpl.hasTeamCache
+wpb.noMvCache=true
 wpb.matchupTable=wpb.allyInit.length>1?Array.from({length:wpb.allyInit.length},()=>new Float64Array(1)):null
 
 const prepareUgEnemy=(foeId,flv,sm,foeRank,suffixId,F)=>{
@@ -22145,8 +22445,196 @@ cachedGd=__wmods.data_loader.loadGameData(raw,pokemonNamesZh?{pokemonNamesZh}:nu
 return cachedGd
 }
 
-self.onmessage=function(ev){
+// ---- 帮手线程：只负责模拟主线程分派来的队伍 ----
+const evalContexts=new Map()
+function serveHelper(port){
+port.onmessage=ev=>{
+const d=ev.data||{}
+if(d.t==="ping"){
+port.postMessage({t:"hello"})
+return
+}
+if(d.t!=="run")return
+const out=[]
+try{
+let c=evalContexts.get(d.ctxId)
+if(!c){
+if(!d.ctx)throw new Error("missing context")
+c={ctx:d.ctx,prepared:__wmods.teambuilder.prepareEvalContext(cachedGd,d.ctx),mons:new Map()}
+evalContexts.set(d.ctxId,c)
+if(evalContexts.size>6)evalContexts.delete(evalContexts.keys().next().value)
+}
+for(const pair of d.mons||[])c.mons.set(pair[0],pair[1])
+for(const item of d.items){
+const team=item.team.map(id=>c.mons.get(id))
+out.push(__wmods.teambuilder.runEvalJob(cachedGd,c.ctx,c.prepared,team,d.off,d.runs,item.cut,d.stats))
+}
+port.postMessage({t:"done",job:d.job,slice:d.slice,out})
+}catch(err){
+port.postMessage({t:"fail",job:d.job,slice:d.slice,error:String(err&&err.message||err)})
+}
+}
+}
+// ---- 主搜索线程：把一批队伍切成小份分给空闲的帮手 ----
+const helpers=[]
+let currentJob=null
+let jobSeq=0
+function attachHelper(port){
+const h={port,ready:false,busy:false,known:new Map(),msPerRun:0}
+port.onmessage=ev=>{
+const d=ev.data||{}
+if(d.t==="hello"){
+h.ready=true
+if(currentJob)currentJob.feed(h)
+return
+}
+h.busy=false
+if(currentJob&&d.job===currentJob.id)currentJob.receive(h,d)
+}
+helpers.push(h)
+port.postMessage({t:"ping"})
+}
+function monToken(m){
+return`${m.uid}/${m.id}/${m.candIdx}/${m.shiny?1:0}/${m.unequipMega?1:0}/${m.level}/${m.rank}/${(m.banMoves||[]).join(".")}`
+}
+function nextTick(){
+return new Promise(resolve=>{
+const ch=new MessageChannel()
+ch.port1.onmessage=()=>{
+ch.port1.close()
+resolve()
+}
+ch.port2.postMessage(0)
+})
+}
+let jobQueue=Promise.resolve()
+function evaluateJobs(spec){
+const run=jobQueue.then(()=>dispatchJob(spec))
+jobQueue=run.catch(()=>{})
+return run
+}
+async function dispatchJob(spec){
+if(!helpers.length)return null
+if(!helpers.some(h=>h.ready))await nextTick()
+if(!helpers.some(h=>h.ready))return null
+return new Promise(resolve=>{
+const n=spec.teams.length
+const results=new Array(n)
+const best=spec.known.slice().sort((a,b)=>b - a)
+const cutFor=i=>{
+let base=spec.cutoff
+if(spec.keep&&best.length>=spec.keep&&best[spec.keep - 1]>base)base=best[spec.keep - 1]
+return base> -1e17?base + (spec.extra?spec.extra[i]:0): -1e18
+}
+let cursor=0
+let open=0
+let settled=false
+const slices=new Map()
+let sliceSeq=0
+const job={id:++jobSeq}
+let timer=0
+const finish=value=>{
+if(settled)return
+settled=true
+clearTimeout(timer)
+if(currentJob===job)currentJob=null
+resolve(value)
+}
+// 某个帮手卡住时不死等：剩下的由主线程自己算
+const arm=()=>{
+clearTimeout(timer)
+timer=setTimeout(()=>{
+for(const[,s]of slices){
+const at=helpers.indexOf(s.h)
+if(at>=0)helpers.splice(at,1)
+}
+finish(results)
+},15000)
+}
+job.feed=h=>{
+if(settled||h.busy||!h.ready||cursor>=n)return
+const left=n - cursor
+const active=Math.max(1,helpers.filter(x=>x.ready).length)
+const perTeam=h.msPerRun*spec.runs
+const size=Math.max(1,Math.min(perTeam>0?Math.ceil(20 / perTeam):1,Math.ceil(left / (active*2))))
+const start=cursor
+const end=Math.min(n,start + size)
+cursor=end
+let known=h.known.get(spec.ctx.id)
+const firstTime=!known
+if(!known){
+known=new Set()
+h.known.set(spec.ctx.id,known)
+if(h.known.size>6)h.known.delete(h.known.keys().next().value)
+}
+const mons=[]
+const items=[]
+for(let i=start;i<end;i++){
+items.push({
+cut:cutFor(i),
+team:spec.teams[i].map(m=>{
+const id=monToken(m)
+if(!known.has(id)){
+known.add(id)
+mons.push([id,m])
+}
+return id
+})
+})
+}
+const slice=++sliceSeq
+slices.set(slice,{h,start,end,at:performance.now()})
+open++
+h.busy=true
+h.port.postMessage({t:"run",job:job.id,slice,ctxId:spec.ctx.id,ctx:firstTime?spec.ctx:null,mons,items,off:spec.off,runs:spec.runs,stats:spec.stats})
+}
+job.receive=(h,d)=>{
+const s=slices.get(d.slice)
+if(!s)return
+slices.delete(d.slice)
+open--
+arm()
+if(d.t==="done"){
+let used=0
+for(let i=s.start;i<s.end;i++){
+const r=d.out[i - s.start]
+results[i]=r
+used +=r.runs
+if(spec.keep&&!r.aborted){
+best.push(spec.objective(r) - (spec.extra?spec.extra[i]:0))
+best.sort((a,b)=>b - a)
+if(best.length>spec.keep)best.length=spec.keep
+}
+}
+const ms=(performance.now() - s.at) / Math.max(1,used)
+h.msPerRun=h.msPerRun?h.msPerRun*0.6 + ms*0.4:ms
+}else{
+const at=helpers.indexOf(h)
+if(at>=0)helpers.splice(at,1)
+}
+if(cursor<n)for(const x of helpers)job.feed(x)
+if(!open)finish(results)
+}
+currentJob=job
+arm()
+for(const h of helpers)job.feed(h)
+if(!open)finish(null)
+})
+}
+
+self.onmessage=async function(ev){
 const msg=ev&&ev.data?ev.data:{}
+if(msg.action==="help"){
+try{
+ensureGameData(msg.packJson||msg.pack,null)
+serveHelper(msg.port)
+}catch{}
+return
+}
+if(msg.action==="attach"){
+attachHelper(msg.port)
+return
+}
 const reqId=msg.reqId
 const t0=typeof performance!=="undefined"&&performance.now?performance.now():Date.now()
 try{
@@ -22200,7 +22688,7 @@ const lowWinThreshold=msg.lowWinThreshold!=null?Number(msg.lowWinThreshold):0.05
 const reqMode=String((recommendReq&&recommendReq.mode)||"recommend")
 
 if(reqMode==="recommend"){
-const result=__wmods.teambuilder.recommendFromRequest(gd,recommendReq,{onProgress})
+const result=await __wmods.teambuilder.recommendFromRequestAsync(gd,recommendReq,{onProgress},evaluateJobs)
 const topRec=result&&result.recommendations&&result.recommendations[0]?result.recommendations[0]:null
 const boxWinRate=topRec?Number(topRec.win_rate)||0:0
 const needGlobal=Boolean(boxWinRate<lowWinThreshold&&globalRecommendReq&&globalRecommendReq.candidate_pool&&globalRecommendReq.candidate_pool.length)
@@ -22226,13 +22714,13 @@ optSim:topRec.sim||null
 let globalResult=null
 if(needGlobal){
 onProgress({pct:95,label:"当前胜率偏低，正在计算全局参考阵容"})
-globalResult=__wmods.teambuilder.recommendFromRequest(gd,globalRecommendReq,{
+globalResult=await __wmods.teambuilder.recommendFromRequestAsync(gd,globalRecommendReq,{
 onProgress:info=>{
 const gPct=95 + Math.round((Number(info&&info.pct)||0)*0.04)
 const gLabel=info&&info.label?"全局参考：" + info.label:"正在计算全局参考阵容"
 onProgress({pct:gPct,label:gLabel})
 }
-})
+},evaluateJobs)
 }
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - t0
 self.postMessage({reqId,ok:true,action:"recommend",result,banAlert,globalResult,elapsedMs})
@@ -22321,6 +22809,66 @@ const rawPack=typeof packJson==="string"?JSON.parse(packJson):packJson
 cachedMainGameData=sharedMods.data_loader.loadGameData(rawPack,names?{pokemonNamesZh:names}:null)
 if(names)appliedNamesRef=names
 return cachedMainGameData
+}
+
+// 帮手线程：按电脑核心数开，闲置一分钟自动关闭
+let helperWorkers=[]
+let helperIdleTimer=0
+let helpersBroken=false
+function helperTarget(){
+const nav=targetWindow?.navigator||{}
+const cores=Math.floor(Number(nav.hardwareConcurrency)||2)
+if(cores<=2)return 0
+const small=Number(nav.deviceMemory)>0&&Number(nav.deviceMemory)<=4||/Mobi|Android|iPhone|iPad/i.test(String(nav.userAgent||""))
+return Math.min(cores - 1,small?3:7)
+}
+function stopHelpers(){
+for(const w of helperWorkers){
+try{
+w.terminate()
+}catch{}
+}
+helperWorkers=[]
+}
+function touchHelpers(){
+try{
+targetWindow.clearTimeout(helperIdleTimer)
+helperIdleTimer=targetWindow.setTimeout(()=>{
+if(pendingRequests.size)touchHelpers()
+else{
+stopHelpers()
+helpersLinkedTo=null
+}
+},60000)
+}catch{}
+}
+let helpersLinkedTo=null
+function linkHelpers(primary){
+if(helpersBroken||helpersLinkedTo===primary||typeof targetWindow.MessageChannel!=="function")return
+helpersLinkedTo=primary
+try{
+const want=helperTarget()
+while(helperWorkers.length<want){
+const url=targetWindow.URL.createObjectURL(new targetWindow.Blob([workerSource],{type:"application/javascript"}))
+const w=new targetWindow.Worker(url)
+targetWindow.URL.revokeObjectURL(url)
+w.pkcFresh=true
+w.onerror=()=>{
+helpersBroken=true
+stopHelpers()
+}
+helperWorkers.push(w)
+}
+for(const w of helperWorkers){
+const ch=new targetWindow.MessageChannel()
+w.postMessage({action:"help",port:ch.port1,...(w.pkcFresh?{packJson}:{})},[ch.port1])
+w.pkcFresh=false
+primary.postMessage({action:"attach",port:ch.port2},[ch.port2])
+}
+}catch{
+helpersBroken=true
+stopHelpers()
+}
 }
 
 function ensureWorker(){
@@ -22512,6 +23060,10 @@ function callWorker(payload){
 const activeWorker=ensureWorker()
 if(!activeWorker)return runViaMainThread(payload)
 const{onProgress,...wirePayload}=payload
+if(payload.action==="recommend"&&String(payload.recommendReq?.mode||"recommend")==="recommend"){
+linkHelpers(activeWorker)
+touchHelpers()
+}
 return new Promise((resolve,reject)=>{
 const reqId=nextRequestId++
 pendingRequests.set(reqId,{kind:wirePayload.kind||"default",onProgress,resolve,reject})
@@ -22544,6 +23096,8 @@ runViaMainThread(payload).then(resolve,reject)
 }
 
 const handlePageHide=()=>{
+stopHelpers()
+helpersLinkedTo=null
 cancelPending(null,"页面卸载")
 }
 targetWindow?.addEventListener?.("pagehide",handlePageHide)
@@ -22565,6 +23119,8 @@ return callWorker({kind:"ug_plan",...payload,action:"plan_underground"})
 },
 destroy(){
 targetWindow?.removeEventListener?.("pagehide",handlePageHide)
+stopHelpers()
+helpersLinkedTo=null
 cancelPending(null,"桥接已销毁")
 }
 }
@@ -24622,6 +25178,19 @@ renderPanel(kind)
 return
 }
 
+if(stageReq.recommendReq.growth&&!options.force){
+const wasLevel=slotState.allowLevelUp
+const wasRank=slotState.allowRankUp
+try{
+slotState.allowLevelUp=false
+slotState.allowRankUp=false
+const plain=slotState.cache.get(makeCacheKey(slotState,depth,slotState.strategy))?.result?.recommendations?.[0]
+if(plain?.team?.length)stageReq.recommendReq.base_hint=plain.team.map(m=>({uid:m.uid,id:m.id,level:m.level,rank:m.rank||0,ban:m.ban||[]}))
+}finally{
+slotState.allowLevelUp=wasLevel
+slotState.allowRankUp=wasRank
+}
+}
 if(!stageReq.recommendReq.candidate_pool.length||stageReq.teamSize<=0){
 slotState.loading=false
 slotState.stageReq=stageReq
