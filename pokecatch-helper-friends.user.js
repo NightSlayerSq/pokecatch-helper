@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.3
+// @version      2.34.1.4
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -24348,6 +24348,7 @@ selectElement.replaceChildren(fragment)
 // 周二超级团体战：首领取游戏自己公布的当日文件，提前配好「第一级」和「✦异色」两档
 const MEGA_PREP_TIERS=[[1,"第一级"],[6,"✦异色"]]
 let megaPickOpen=false
+let megaPickTier=1
 let megaSchedMemo={raw:null,minute:-1,list:[]}
 function readMegaSchedule(){
 let raw=""
@@ -24456,12 +24457,6 @@ bar.innerHTML=`<div class="pkc-tr-msg">还没读到下一场的首领（先在�
 }else{
 const slotState=stateMap.screen
 const win=readMegaSchedule().find(w=>w.boss===spec.zoneId)
-const tabs=MEGA_PREP_TIERS.map(([tier,text])=>{
-const cached=slotState.cache.get(makeCacheKey(slotState,screenSearchDepth,slotState.strategy,makeStageKey("screen",makeMegaPrepSpec(spec.zoneId,tier))))
-const rate=cached?.result?.recommendations?.[0]?.win_rate
-const on=spec.tier===tier
-return`<button type="button" class="pkc-tr-strat-opt${on?" is-on":""}" data-mz-tier="${tier}" aria-pressed="${on}">${text}${rate==null?"":` ${(rate*100).toFixed(1)}%`}</button>`
-}).join("")
 let progress=null
 try{
 const saveState=readSave()
@@ -24472,13 +24467,25 @@ if(progress&&!progress.hasBase)notes.push(`需要先持有${monName(progress.bas
 if(spec.tier===6&&progress&&progress.tier<5)notes.push(`✦异色档要先打通 I–V 阶（现在 ${progress.tier}/5）。`)
 if(spec.tier===1)notes.push("「普通捕获」和「I 阶」是同一难度，用这一队都可以。")
 if(!slotState.allowLevelUp&&!slotState.allowRankUp)notes.push("想知道先养谁，勾选「允许提升级别 / 等阶」。")
-bar.innerHTML=`<div class="pkc-tr-metrics"><div class="pkc-tr-strategy" role="group" aria-label="团体战档位"><span class="pkc-tr-strat-label">档位</span>${tabs}</div><span><b>${esc(monName(spec.zoneId))}</b></span><span>${win?`${win.live?"进行中：":""}${fmtLocalPoint(win.start)} – ${fmtLocalPoint(win.end)}（你的本地时间）`:"不是已公布的首领，仅供参考"}</span>${progress?`<span>${esc(progress.progText)}</span>`:""}</div><div class="pkc-tr-hint">${esc(notes.join(""))}</div>`
+bar.innerHTML=`<div class="pkc-tr-metrics"><span><b>${esc(monName(spec.zoneId))} · ${spec.tier===6?"✦异色":"第一级"}</b></span><span>${win?`${win.live?"进行中：":""}${fmtLocalPoint(win.start)} – ${fmtLocalPoint(win.end)}（你的本地时间）`:"不是已公布的首领，仅供参考"}</span>${progress?`<span>${esc(progress.progText)}</span>`:""}</div><div class="pkc-tr-hint">${esc(notes.join(""))}</div>`
 }
-for(const button of bar.querySelectorAll("[data-mz-boss]"))button.addEventListener("click",()=>selectMegaPrep(button.dataset.mzBoss,1))
-for(const button of bar.querySelectorAll("[data-mz-tier]")){
-button.addEventListener("click",()=>{
-if(Number(button.dataset.mzTier)!==selectedStorySpec?.tier)selectMegaPrep(spec.zoneId,button.dataset.mzTier)
-})
+for(const button of bar.querySelectorAll("[data-mz-boss]"))button.addEventListener("click",()=>selectMegaPrep(button.dataset.mzBoss,megaPickTier))
+}
+// 两档的切换按钮一直显示在面板顶部，算过的胜率直接写在按钮上
+function syncMegaButtons(panel){
+const spec=selectedStorySpec
+const slotState=stateMap.screen
+for(const button of panel.querySelectorAll("[data-mz-go]")){
+const tier=Number(button.dataset.mzGo)
+let rate=null
+if(isMegaPrep(spec)&&!screenCollapsed){
+rate=slotState.cache.get(makeCacheKey(slotState,screenSearchDepth,slotState.strategy,makeStageKey("screen",makeMegaPrepSpec(spec.zoneId,tier))))?.result?.recommendations?.[0]?.win_rate
+}
+const on=isMegaPrep(spec)&&spec.tier===tier
+button.classList.toggle("is-on",on)
+button.setAttribute("aria-pressed",String(on))
+const text=`团体战 ${tier===6?"✦异色":"第一级"}${rate==null?"":` ${(rate*100).toFixed(1)}%`}`
+if(button.textContent!==text)button.textContent=text
 }
 }
 
@@ -24784,7 +24791,8 @@ panel.innerHTML=`
                     </div>
                     <div class="pkc-tr-ctrl">
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-sync" title="按当前推进进度自动选择章节" hidden>同步当前进度</button>
-                        <button type="button" class="pkc-tr-btn" id="pkc-tr-story-mega" title="提前为周二超级团体战配队：第一级和✦异色两档">周二超级团体战</button>
+                        <button type="button" class="pkc-tr-btn" data-mz-go="1" title="为周二超级团体战的第一级（普通捕获 / I 阶）配队">团体战 第一级</button>
+                        <button type="button" class="pkc-tr-btn" data-mz-go="6" title="为周二超级团体战的✦异色档配队">团体战 ✦异色</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索" hidden>当前搜索模式：标准搜索</button>
                         ${buildStrategyControlHtml("pkc-tr-story","hidden")}
                         ${buildGrowthControlsHtml("pkc-tr-story","hidden")}
@@ -24824,16 +24832,21 @@ renderPanel("screen")
 runRecommendation("screen",selectedStorySpec,screenSearchDepth)
 }
 })
-panel.querySelector("#pkc-tr-story-mega")?.addEventListener("click",()=>{
-const target=pickMegaWindow()
-if(target){
-selectMegaPrep(target.boss,1)
+for(const goButton of panel.querySelectorAll("[data-mz-go]")){
+goButton.addEventListener("click",()=>{
+const tier=Number(goButton.dataset.mzGo)
+const zoneId=isMegaPrep(selectedStorySpec)?selectedStorySpec.zoneId:pickMegaWindow()?.boss
+if(zoneId){
+if(!screenCollapsed&&isMegaPrep(selectedStorySpec)&&selectedStorySpec.tier===tier)return
+selectMegaPrep(zoneId,tier)
 return
 }
+megaPickTier=tier
 megaPickOpen=true
 if(screenCollapsed)foldButton.click()
 else renderPanel("screen")
 })
+}
 syncButton.addEventListener("click",()=>{
 megaPickOpen=false
 userOverrodeStory=false
@@ -25139,24 +25152,13 @@ return`<div class="pkc-tr-msg">已自动排除今日已出战休息的宝可梦 
 return""
 }
 
-const GROWTH_ITEM_ZH={"exp-candy-s":"经验糖果S","exp-candy-m":"经验糖果M","exp-candy-xl":"经验糖果XL","exp-candy-big":"特大经验糖果"}
-const GROWTH_TYPE_ZH={normal:"一般",fire:"火",water:"水",grass:"草",electric:"电",ice:"冰",fighting:"格斗",poison:"毒",ground:"地面",flying:"飞行",psychic:"超能力",bug:"虫",rock:"岩石",ghost:"幽灵",dragon:"龙",dark:"恶",steel:"钢",fairy:"妖精"}
-const GROWTH_TIER_ZH=["普通","高级","稀有","传说","至尊"]
 function buildResourcePlanHtml(info,pctText){
 if(!info.helps)return`<div class="pkc-tr-msg">以背包现有资源，养成不会明显提高这一关的胜率，已直接给出现有等级的最佳阵容。取消勾选「只用现有资源」可以看长期培养目标。</div>`
 const rankZh=r=>(r>0?`${["","I","II","III","IV","V"][r]}阶`:"0阶")
 const rows=info.steps.map((st,idx)=>{
-const change=st.to_rank>st.from_rank?`${rankZh(st.from_rank)}→${rankZh(st.to_rank)}（再练回 Lv.${st.to_level}）`:`Lv.${st.from_level}→${st.to_level}`
-const cost=[]
-if(st.rare)cost.push(`神奇糖果×${st.rare}`)
-for(const k of["exp-candy-big","exp-candy-xl","exp-candy-m","exp-candy-s"])if(st.candies?.[k])cost.push(`${GROWTH_ITEM_ZH[k]}×${st.candies[k]}`)
-for(const[k,n]of Object.entries(st.gems||{})){
-const[type,tier]=k.split(":")
-cost.push(`${GROWTH_TIER_ZH[tier]||""}${GROWTH_TYPE_ZH[type]||type}宝石×${n}`)
-}
-if(st.money>0)cost.push(`花 ${Math.round(st.money).toLocaleString("en-US")}₽ 买${Object.entries(st.buy||{}).map(([k,n])=>`${GROWTH_ITEM_ZH[k]}×${n}`).join("、")}`)
+const change=st.to_rank>st.from_rank?`${st.from_level<100?`先练满 Lv.100，`:""}升到 ${rankZh(st.to_rank)}，再练到 Lv.${st.to_level}`:`Lv.${st.from_level}→${st.to_level}`
 const name=typeof monName==="function"?monName(st.id):`#${st.id}`
-return`<div>${idx + 1}. <b>${esc(name)}</b> ${esc(change)}　用 ${esc(cost.join(" + ")||"少量经验")}　→ 胜率 <b>${pctText(st.win_rate)}</b></div>`
+return`<div>${idx + 1}. <b>${esc(name)}</b> ${esc(change)}　→ 胜率 <b>${pctText(st.win_rate)}</b></div>`
 }).join("")
 return`<div class="pkc-tr-msg is-warn"><div>按现有资源最划算的养成顺序（可以只做前几步）：</div><div>换成这队、先不养成：<b>${pctText(info.as_is_win_rate)}</b>；不养成的最佳阵容：<b>${pctText(info.base_win_rate)}</b></div>${rows}</div>`
 }
@@ -25925,7 +25927,7 @@ if(depthButton)depthButton.hidden=screenCollapsed
 syncStrategyControl("screen",panel,selectedStorySpec)
 syncGrowthControls("screen",panel,screenCollapsed)
 if(runButton)runButton.hidden=screenCollapsed
-panel.querySelector("#pkc-tr-story-mega")?.classList.toggle("is-on",isMegaPrep(selectedStorySpec))
+syncMegaButtons(panel)
 syncMegaBar(panel)
 }
 
