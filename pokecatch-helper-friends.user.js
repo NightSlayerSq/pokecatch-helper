@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.6
+// @version      2.34.1.7
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -18579,6 +18579,9 @@ const kalosMegaUnlocked=region==="kalos"||Number(saveState?.adv?.unlocked||0)>=8
 const effectiveMaxMegas=isStory&&!kalosMegaUnlocked?0:1
 const rank=hasRankAura?0:Math.min(5,Math.max(1,tier||1))
 const useTaste=isStory?chapterIndex>=66||mode==="story_league":true
+// 参考队按能练到的顶配算：闪光 + 闪光图鉴全满的加成（闪光不会触发等阶惩罚，可以直接 V 阶）
+const topForm=["legend","mega_chapter","legend_elite","mega_zone","league_elite"].includes(mode)
+const topShinyBonus=Number(gameData?.cfg?.shinyDexMax)||0.2
 
 const ownedBaseIds=new Set()
 if(mode==="legend"&&excludeBaseId>0){
@@ -18600,12 +18603,13 @@ const monRegion=speciesRegion(baseId)
 if(!isMonAllowedByLink({reg:monRegion},saveState,isStory?"story":mode,region))continue
 
 const uid=`global:${species.id}`
+const topShiny=topForm&&!gameData.isShinyLocked?.(species.id)
 candidatePool.push({
 id:species.id,
 level:capLevel,
-shiny:false,
-shiny_bonus:shinyBonuses[monRegion]??0,
-rank,
+shiny:Boolean(topShiny),
+shiny_bonus:topShiny?topShinyBonus:shinyBonuses[monRegion]??0,
+rank:topShiny&&hasRankAura?5:rank,
 taste:useTaste?makeOptimalTaste(species):undefined,
 ban:[],
 uid,
@@ -18620,7 +18624,8 @@ const linkToName=REGION_ZH[saveState.link.to]||saveState.link.to
 const targetIsLinkTo=isStory?saveState.link.side==="to":normRegionKey(region)===saveState.link.to
 scopePrefix=targetIsLinkTo?`${linkToName}图鉴`:`全图鉴（不含${linkToName}）`
 }
-const label=`${scopePrefix} · Lv.${capLevel} · ${rank>0?`${RANK_ROMAN[rank]||rank}阶`:"0阶"}${useTaste?" · 满方块":""}`
+const shownRank=topForm&&hasRankAura?5:rank
+const label=`${scopePrefix} · Lv.${capLevel} · ${shownRank>0?`${RANK_ROMAN[shownRank]||shownRank}阶`:"0阶"}${useTaste?" · 满方块":""}${topForm?` · 全闪光（闪光图鉴满，+${Math.round(topShinyBonus*100)}%）`:""}`
 
 return{
 candidatePool,
@@ -25572,11 +25577,13 @@ return`<section class="pkc-tr-global"><div class="pkc-tr-global-hd"><span class=
 }
 
 const exactBySpecies=new Map()
+const shinyBySpecies=new Map()
 const familyByBase=new Map()
 for(const mon of Array.isArray(saveState?.mons)?saveState.mons:[]){
 if(!mon||!Number.isInteger(mon.id)||mon.id<=0)continue
 const level=Math.max(1,Math.min(100,Math.floor(+mon.level||1)))
 if(level>(exactBySpecies.get(mon.id)||0))exactBySpecies.set(mon.id,level)
+if(mon.shiny&&level>(shinyBySpecies.get(mon.id)||0))shinyBySpecies.set(mon.id,level)
 const baseId=core.baseSpeciesId(mon.id,gameData)
 if(baseId>0&&level>(familyByBase.get(baseId)||0))familyByBase.set(baseId,level)
 }
@@ -25596,13 +25603,14 @@ const bans=Array.isArray(mon.ban)?mon.ban:[]
 const banTagsHtml=bans.map(moveKey=>`<span class="pkc-tr-tag is-ban">禁:${esc(moveNamesZh[moveKey]||moveKey)}</span>`).join("")
 const exactLevel=exactBySpecies.get(mon.id)||0
 const familyLevel=exactLevel?0:familyByBase.get(core.baseSpeciesId(mon.id,gameData))||0
-const ownershipTag=exactLevel?`<span class="pkc-tr-tag is-owned">已有 Lv.${exactLevel}</span>`:familyLevel?`<span class="pkc-tr-tag is-family">已有同系 Lv.${familyLevel}</span>`:`<span class="pkc-tr-tag is-missing">待获取</span>`
+const shinyLevel=mon.shiny?shinyBySpecies.get(mon.id)||0:0
+const ownershipTag=shinyLevel?`<span class="pkc-tr-tag is-owned">已有✦ Lv.${shinyLevel}</span>`:exactLevel?`<span class="pkc-tr-tag is-owned">已有 Lv.${exactLevel}${mon.shiny?"，缺闪光":""}</span>`:familyLevel?`<span class="pkc-tr-tag is-family">已有同系 Lv.${familyLevel}</span>`:`<span class="pkc-tr-tag is-missing">待获取</span>`
 return`<div class="pkc-tr-card is-global">
                         <div class="pkc-tr-card-top">
                             <img class="pkc-tr-spr" src="${esc(art.still)}" data-fb="${esc(art.fb)}" alt="">
                             <div class="pkc-tr-card-meta">
-                                <span class="pkc-tr-card-name">${esc(dexCode)} ${esc(nameZh)}</span>
-                                <span class="pkc-tr-card-sub"><span>目标 Lv.${mon.level}</span>${rankTag?`<span>${esc(rankTag)}</span>`:""}<span>输出 ${damagePct}%</span></span>
+                                <span class="pkc-tr-card-name">${esc(dexCode)} ${esc(nameZh)}${mon.shiny?" ✦":""}</span>
+<span class="pkc-tr-card-sub"><span>目标 Lv.${mon.level}</span>${rankTag?`<span>${esc(rankTag)}</span>`:""}<span>输出 ${damagePct}%</span></span>
                             </div>
                         </div>
                         <div class="pkc-tr-tags">${ownershipTag}${banTagsHtml}</div>
@@ -27208,7 +27216,7 @@ runRecommendation("tower",selectedTowerSpec,towerSearchDepth)
 }
 
 // ===== 顶栏：周二超级团体战推荐，第一级和✦异色同时算、同时显示 =====
-const MEGA_CHIP_STORE_KEY="pkc_mz_chip_v1"
+const MEGA_CHIP_STORE_KEY="pkc_mz_chip_v2"
 const megaChip={button:null,pop:null,open:false,zone:0,growth:false,plain:{},grown:{},sig:"",at:0,running:false,progress:"",again:false,token:0,msg:"",shown:false,timer:0}
 function megaChipWindow(){
 const known=readMegaSchedule().filter(w=>w.boss)
@@ -27292,7 +27300,7 @@ const res=await bridge.runRecommend({
 kind:"megachip",
 recommendReq:stageReq.recommendReq,
 globalRecommendReq:stageReq.globalRecommendReq,
-lowWinThreshold:core.LOW_WIN_RATE_THRESHOLD,
+lowWinThreshold:0.95,
 liveBansByUid:stageReq.liveBansByUid,
 moveNamesZh:catalog.move_names_zh||{},
 compareRuns:stageReq.recommendReq.search?.final_runs||80,
@@ -27380,7 +27388,7 @@ subTextOverride:`输出 ${Math.round((Number(mon.damage_share??perMon[idx]?.dama
 })).join("")
 const plan=megaChip.growth&&data.growth?!data.growth.helps?`<div class="pkc-tr-msg">按现有资源，养成帮不上这一档，先别花。</div>`:buildResourcePlanHtml(data.growth,v=>`${((Number(v)||0)*100).toFixed(1)}%`):""
 const globalHtml=data.global?renderGlobalRefHtml({globalResult:data.global,stageReq:{globalMeta:data.globalMeta}},saveState,gameData,catalog.move_names_zh||{}):""
-const globalWrap=globalHtml?`<details class="pkc-mz-ref"><summary>现在还打不过，看练满后的参考队</summary>${globalHtml}</details>`:""
+const globalWrap=globalHtml?`<details class="pkc-mz-ref" open><summary>能打出最高胜率的队：${((Number(data.global.recommendations[0].win_rate)||0)*100).toFixed(1)}%</summary>${globalHtml}</details>`:""
 return`<section class="pkc-mz-col"><div class="pkc-mz-hd"><b>${label}</b><span class="pkc-mz-rate${rate>=80?" is-good":rate<30?" is-bad":""}">${rate.toFixed(1)}%</span></div>${plan}<div class="pkc-tr-cards">${cards}</div>${globalWrap}</section>`
 }
 function renderMegaChip(){
