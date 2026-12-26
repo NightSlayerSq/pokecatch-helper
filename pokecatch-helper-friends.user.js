@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.9
+// @version      2.36.3.10
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -10,8 +10,6 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        unsafeWindow
-// @downloadURL https://update.greasyfork.org/scripts/609205/Poke%27Catch%E8%BE%85%E5%8A%A9%E5%B7%A5%E5%85%B7.user.js
-// @updateURL https://update.greasyfork.org/scripts/609205/Poke%27Catch%E8%BE%85%E5%8A%A9%E5%B7%A5%E5%85%B7.meta.js
 // ==/UserScript==
 // prettier-ignore
 ;(() => {
@@ -2212,7 +2210,7 @@ const candyState=readCandyStateAch(safeS)
 const candyUnlocked=badges.includes(ACHIEVEMENT_DATA.candyUnlock)||!!safeS.candy?.ignoreLock
 const blocBest=safeS.bloc?.best?? -1
 const blocUnlocked=regionDone("unova")||!!safeS.bloc?.ignoreLock
-const ugBest=Math.max(0,Math.floor(+safeS.under?.best||0))
+const ugBest=Math.max(0,Math.floor(Math.max(+safeS.under?.top||0,+safeS.under?.best||0)))
 const underUnlocked=badges.includes(ACHIEVEMENT_DATA.ugOpenBadge)
 const polishBest=readBadgeShineBestAch(safeS,nowMs)
 const domFriends=(()=>{try{const observedAccepted=getObservedAcceptedFriendsCount(win)
@@ -18480,7 +18478,20 @@ dispatchNativePointer(targetWindow,documentRef,"pointerup",targetX,targetY,0,0)
 showMsg("",false)
 return true
 }
-function initTeamRecUI(initOptions={}){const{win:targetWindow,readSave,UI_FONT_FAMILY,esc,monName,monArtUrls,catalog,packJson,sharedMods,workerSource,createWorkerBridge,getAllowUnequipMega}=initOptions
+function initTeamRecUI(initOptions={}){const{win:targetWindow,readSave:readRawSave,UI_FONT_FAMILY,esc,monName,monArtUrls,catalog,packJson,sharedMods,workerSource,createWorkerBridge,getAllowUnequipMega}=initOptions
+// 游戏把地下最高层清零重计，历史最高改存在 under.top；解锁哪些出发层按两者里大的算
+const ugTopSaves=new WeakMap()
+const readSave=()=>{
+const save=readRawSave()
+const top=Math.trunc(Number(save?.under?.top)||0)
+if(!save||!(top>(Number(save.under.best)||0)))return save
+let fixed=ugTopSaves.get(save)
+if(!fixed){
+fixed={...save,under:{...save.under,best:top}}
+ugTopSaves.set(save,fixed)
+}
+return fixed
+}
 const documentRef=targetWindow.document
 const helperShared=initOptions.helperShared||(typeof PKC_HELPER_SHARED!=="undefined"?PKC_HELPER_SHARED:null)
 if(!catalog||!sharedMods?.team_rec_core||!createWorkerBridge)return null
