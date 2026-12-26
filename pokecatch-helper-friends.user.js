@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.4
+// @version      2.36.3.5
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -402,6 +402,43 @@ const unlocked=Number.isInteger(saveState.adv.unlocked)?saveState.adv.unlocked: 
 const badges=Array.isArray(saveState.adv.badges)?saveState.adv.badges:[]
 return unlocked>endCh||badges.includes(badgeName)||(reg==="kanto"&&badges.includes("Maître Kanto"))
 }
+// 好友列表存一份：刷新或重开游戏后、下次同步之前，先用上次读到的
+const FRIEND_KEEP_KEY="pkc_friend_list_v1"
+let keptFriends
+function saveKeptFriends(targetWin,list){
+keptFriends={at:Date.now(),list:list.filter(f=>f&&f.status==="accepted"&&f.uid).map(f=>({uid:f.uid,status:f.status,name:f.name,since:f.since,pts:f.pts,fpIn:f.fpIn,lend:f.lend}))}
+const text=JSON.stringify(keptFriends)
+try{
+if(typeof GM_setValue==="function"){
+GM_setValue(FRIEND_KEEP_KEY,text)
+return
+}
+}catch{}
+try{
+targetWin.localStorage.setItem(FRIEND_KEEP_KEY,text)
+}catch{}
+}
+function readKeptFriends(targetWin){
+if(keptFriends===undefined){
+keptFriends=null
+let text=null
+try{
+if(typeof GM_getValue==="function")text=GM_getValue(FRIEND_KEEP_KEY,null)
+}catch{}
+try{
+if(!text)text=targetWin.localStorage.getItem(FRIEND_KEEP_KEY)
+const kept=text?JSON.parse(text):null
+if(Array.isArray(kept?.list))keptFriends=kept
+}catch{}
+}
+return keptFriends
+}
+function getFriendListForLend(winRef=null){
+return getObservedFriendsList(winRef)||readKeptFriends(resolveI18nWindow(winRef))?.list||null
+}
+function friendListKeptAt(winRef=null){
+return Array.isArray(getObservedFriendsList(winRef))?0:Number(readKeptFriends(resolveI18nWindow(winRef))?.at)||0
+}
 function ensureFriendBridge(winRef=null,onUpdate=null){const targetWin=resolveI18nWindow(winRef)
 if(!targetWin||(typeof targetWin!=="object"&&typeof targetWin!=="function"))return null
 let state=targetWin[FRIEND_BRIDGE_SYMBOL]
@@ -431,6 +468,7 @@ if(rpcName==="cloud_load"){if(Array.isArray(payload?.friends))nextList=payload.f
 }else if(rpcName==="friend_request"||rpcName==="friend_gift"||rpcName==="friend_gift_open"){if(Array.isArray(payload?.list))nextList=payload.list
 }
 if(nextList){state.list=nextList
+saveKeptFriends(targetWin,nextList)
 for(const listener of state.listeners){try{listener(nextList)
 }catch{}
 }
@@ -479,7 +517,7 @@ const bonus=Number(targetWin.FriendGifts?.bonus?.(totalPts)||0)
 if(bonus>0)return bonus
 }catch{}
 }
-if(uid){const list=getObservedFriendsList(targetWin)
+if(uid){const list=getFriendListForLend(targetWin)
 const friendObj=Array.isArray(list)?list.find(f=>f&&f.status==="accepted"&&String(f.uid||"")===uid):null
 if(friendObj){const lvl=computeFriendGiftLevel(computeFriendTotalPoints(friendObj,saveState))
 return lvl>0?FRIEND_STAT_BONUS[lvl - 1]:1
@@ -494,7 +532,7 @@ if(Number.isFinite(direct)&&direct>=0)return direct
 }
 const friendUid=typeof monOrFriendUid==="string"?monOrFriendUid:String(monOrFriendUid?.lent?.from||monOrFriendUid?.from||"")
 if(!friendUid)return 0
-const list=getObservedFriendsList(targetWin)
+const list=getFriendListForLend(targetWin)
 const friendObj=Array.isArray(list)?list.find(f=>f&&f.status==="accepted"&&String(f.uid||"")===friendUid):null
 if(!friendObj)return Number(monOrFriendUid?.lootBonus??monOrFriendUid?.loot_bonus)||0
 const lvl=computeFriendGiftLevel(computeFriendTotalPoints(friendObj,saveState))
@@ -523,7 +561,7 @@ return out
 }
 }catch{}
 }
-const list=getObservedFriendsList(targetWin)
+const list=getFriendListForLend(targetWin)
 if(!Array.isArray(list))return[]
 const used=getActiveFriendLendUsed(saveState,nowMs)
 const usedCountByFriend=Object.create(null)
@@ -561,7 +599,7 @@ const fromOffers=listObservedFriendOffers(targetWin,saveState,{includeLocked:tru
 if(fromOffers)return fromOffers
 return saveState?.fl?.copies?.[uidStr]||null
 }
-return{SAVE_KEY,ICON_REV,UI_FONT_FAMILY,RANK_ROMAN,DATA_IMG_RE,SAFE_CSS_VAL_RE,PUSH_SKY_EVERY,PUSH_MEGA_PITY,MEGA_PITY_CONFIG,SHARED_TAG_STYLES,CASINO_H1,CASINO_H2,REGION_END_LEAGUE,ROAM_WEATHER,WX_TRANSLATE,WX_ZH,TASTE_ORDER,TASTE_STAT_META,STATUS_MOVE_SLUGS,STATUS_MOVE_ROW_SEL,MEGA_BASE_MAP,REGULAR_MEGA_GEMS,REGULAR_MEGA_BY_ID,MEGA_FORM_ID_SET,REGULAR_MEGA_ELIGIBLE_BASE_ID_SET,isPlainObject,casinoFixedRoll,escHtml,cssEscape,pad2,fmtInt,tasteEffRaw,tasteEffPct,fmtTastePct,formatDamageZh,sleepRaf,dispatchNativePointer,findPcCellWithScroll,readRawSaveString,getZhHansData,getZhHansUiMap,lookupZhPokemonName,lookupZhMoveName,lookupZhItemName,ensureZhHansI18n,unpackSaveWireV2,parseSaveJson,wxHash,isNightAt,rollSiteWeather,isMegaChapterActiveAt,wildPityFrom,resolveWildDry,wildGemChance,resolveSpotDry,spotGemChance,resolveTrialDry,trialGemChance,FRIEND_BRIDGE_SYMBOL,FRIEND_GIFT_LEVELS,FRIEND_STAT_BONUS,FRIEND_LOOT_BONUS,FRIEND_LEND_MAX_PER_FRIEND,parisDayKeyAt,getActiveFriendLendUsed,isSpeciesRegionDoneForLend,ensureFriendBridge,getObservedFriendsList,getObservedAcceptedFriendsCount,computeFriendTotalPoints,computeFriendGiftLevel,resolveFriendStatBonus,resolveFriendLootBonus,listObservedFriendOffers,resolveObservedFriendMon
+return{getFriendListForLend,friendListKeptAt,SAVE_KEY,ICON_REV,UI_FONT_FAMILY,RANK_ROMAN,DATA_IMG_RE,SAFE_CSS_VAL_RE,PUSH_SKY_EVERY,PUSH_MEGA_PITY,MEGA_PITY_CONFIG,SHARED_TAG_STYLES,CASINO_H1,CASINO_H2,REGION_END_LEAGUE,ROAM_WEATHER,WX_TRANSLATE,WX_ZH,TASTE_ORDER,TASTE_STAT_META,STATUS_MOVE_SLUGS,STATUS_MOVE_ROW_SEL,MEGA_BASE_MAP,REGULAR_MEGA_GEMS,REGULAR_MEGA_BY_ID,MEGA_FORM_ID_SET,REGULAR_MEGA_ELIGIBLE_BASE_ID_SET,isPlainObject,casinoFixedRoll,escHtml,cssEscape,pad2,fmtInt,tasteEffRaw,tasteEffPct,fmtTastePct,formatDamageZh,sleepRaf,dispatchNativePointer,findPcCellWithScroll,readRawSaveString,getZhHansData,getZhHansUiMap,lookupZhPokemonName,lookupZhMoveName,lookupZhItemName,ensureZhHansI18n,unpackSaveWireV2,parseSaveJson,wxHash,isNightAt,rollSiteWeather,isMegaChapterActiveAt,wildPityFrom,resolveWildDry,wildGemChance,resolveSpotDry,spotGemChance,resolveTrialDry,trialGemChance,FRIEND_BRIDGE_SYMBOL,FRIEND_GIFT_LEVELS,FRIEND_STAT_BONUS,FRIEND_LOOT_BONUS,FRIEND_LEND_MAX_PER_FRIEND,parisDayKeyAt,getActiveFriendLendUsed,isSpeciesRegionDoneForLend,ensureFriendBridge,getObservedFriendsList,getObservedAcceptedFriendsCount,computeFriendTotalPoints,computeFriendGiftLevel,resolveFriendStatBonus,resolveFriendLootBonus,listObservedFriendOffers,resolveObservedFriendMon
 }
 })()
 const PKC_CURATED_GUIDES_META=(()=>{const FURFROU_TRIMS_RAW=[[676,"自然造型","默认未修剪造型（卡洛斯·巴尔法姆香殿捕获或孵蛋获得）"],[67601,"心形造型",["spe"],["atk","spd"]],[67602,"星形造型",["def"],["spe","spa"]],[67603,"菱形造型",["spa","def"],["atk","spd"]],[67604,"淑女造型",["spe"],["def","spa"]],[67605,"贵妇造型",["spd"],["atk","spe"]],[67606,"绅士造型",["atk"],["def","spa"]],[67607,"女王造型",["spd"],["def","spa"]],[67608,"歌舞伎造型",["atk"],["spe","spd"]],[67609,"国王造型",["spa"],["spe","def"]]]
@@ -17819,8 +17857,9 @@ function syncLentCount(wrap){
 const el=wrap?.querySelector?.("[data-lent-count]")
 if(!el)return
 const n=readLiveFriendOffers().length
-const known=n>0||Array.isArray(helperShared?.getObservedFriendsList?.(targetWindow))
-const text=known?`（可借 ${n}）`:"（还没读到，打开一次好友页面）"
+const known=n>0||Array.isArray(helperShared?.getFriendListForLend?.(targetWindow))
+const keptAt=helperShared?.friendListKeptAt?.(targetWindow)||0
+const text=known?`（可借 ${n}${keptAt?`，${new Date(keptAt).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})} 读到的`:""}）`:"（还没读到，打开一次好友页面）"
 if(el.textContent!==text)el.textContent=text
 }
 
