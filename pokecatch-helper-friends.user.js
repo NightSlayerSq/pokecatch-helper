@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.5
+// @version      2.36.3.6
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -6439,6 +6439,261 @@ res.per_mon[mi]={slot:mi,id:team[mi].id,level:team[mi].level,ban:team[mi].banKey
 }
 return res
 }
+// 同一套模拟，每打完一场看一下要不要先让游戏画一帧
+async function runMonteCarloCo(gd,team,battles,gauntlet,runs,seed,{trackMonStats=true,captureReplays=false,earlyStop=null,basePrepared=null,assumeBrought=0}={},pause=null){
+const res={runs,seed:Number(seed),win_rate:0.0,avg_rounds:0.0,avg_survivors:0.0,avg_remaining_hp_pct:0.0,avg_enemy_remaining_hp_pct:0.0,stall_rate:0.0,aura:1.0,per_mon:[],per_battle:[],has_win_replay:false,win_replay_run: -1,win_replay:null,has_loss_replay:false,loss_replay_run: -1,loss_replay:null,aborted:false
+}
+if(!team.length||!battles.length||runs<=0)return res
+if(team.length>MAX_BATTLE_MONS)throw new Error("Team size exceeds maximum battle limit (16)")
+const prepared=new Array(battles.length)
+if(basePrepared&&basePrepared.length===battles.length){for(let bi=0;bi<battles.length;bi++){const b=battles[bi]
+const basePb=basePrepared[bi]
+const neededAura=(b.inZone&&b.elite===0)||b.isMegaChapter?calcRankAura(gd,team):1.0
+if(neededAura===basePb.aura){const pb=clonePreparedBattleShallow(basePb)
+bindTeamToPreparedBattle(gd,pb,team)
+prepared[bi]=pb
+}else{prepared[bi]=prepareBattle(gd,b,team)
+}
+}
+}else{for(let bi=0;bi<battles.length;bi++){prepared[bi]=prepareBattle(gd,battles[bi],team)
+}
+}
+res.aura=prepared[0].aura
+for(let bi=0;bi<prepared.length;bi++)prepared[bi].assumeBrought=assumeBrought
+
+let totalWins=0.0
+let totalRounds=0.0
+let totalSurv=0.0
+let totalHpPct=0.0
+let totalEhpPct=0.0
+let totalStalls=0.0
+const nb=battles.length
+const bWins=new Float64Array(nb)
+const bRounds=new Float64Array(nb)
+const bSurv=new Float64Array(nb)
+const bHpPct=new Float64Array(nb)
+const bEhpPct=new Float64Array(nb)
+const bStalls=new Float64Array(nb)
+const nt=team.length
+const mDmg=trackMonStats?new Float64Array(nt):null
+const mDot=trackMonStats?new Float64Array(nt):null
+const mTaken=trackMonStats?new Float64Array(nt):null
+const mKo=trackMonStats?new Float64Array(nt):null
+const mSt=trackMonStats?Array.from({length:nt},()=>new Float64Array(7)):null
+const runKo=gauntlet&&trackMonStats?new Uint8Array(nt):null
+const winSamples=[]
+const lossSamples=[]
+const canEarlyStop=earlyStop&&(earlyStop.enableScoreCutoff||earlyStop.minWinRate>0.0)
+const fullDruns=runs
+const objTs=Math.max(1,earlyStop?earlyStop.objectiveTeamSize||6:6)
+const maxRunLin=136.0 + 1.5*(nt / objTs)
+let actualRuns=runs
+let aborted=false
+const allies=[]
+for(let r=0;r<runs;r++){
+if(pause&&pause.due())await pause.wait()
+const rng=new Rng(seed,r)
+if(gauntlet){let allWon=true
+let sumRounds=0
+let anyStall=false
+let gauntletEhp=0.0
+if(trackMonStats&&runKo)runKo.fill(0)
+if(prepared[0].hasTeamCache)initAllyRuntimesFromPrepared(prepared[0],allies)
+else initAllyRuntimes(gd,team,prepared[0].effectiveLevelCap,prepared[0].spec.inZone,allies,false,battleAllyEliteCap(prepared[0].spec),prepared[0].spec.allyShinyBonus)
+for(let bi=0;bi<nb;bi++){if(bi>0&&prepared[bi].spec.healBefore){if(prepared[bi].hasTeamCache)initAllyRuntimesFromPrepared(prepared[bi],allies,true)
+else initAllyRuntimes(gd,team,prepared[bi].effectiveLevelCap,prepared[bi].spec.inZone,allies,true,battleAllyEliteCap(prepared[bi].spec),prepared[bi].spec.allyShinyBonus)
+}
+const bo=runBattleInplace(gd,prepared[bi],allies,rng,trackMonStats)
+sumRounds +=bo.rounds
+anyStall=anyStall||bo.stalled
+if(bo.won)bWins[bi] +=1.0
+bRounds[bi] +=bo.rounds
+bSurv[bi] +=bo.survivors
+bHpPct[bi] +=bo.remainingHpPct
+bEhpPct[bi] +=bo.enemyRemainingHpPct
+if(bo.stalled)bStalls[bi] +=1.0
+if(trackMonStats){for(let mi=0;mi<nt&&mi<bo.monStats.length&&mi<MAX_BATTLE_MONS;mi++){const ms=bo.monStats[mi]
+mDmg[mi] +=ms.damageDealt
+mDot[mi] +=ms.dotDamage
+mTaken[mi] +=ms.damageTaken
+if(ms.ko)runKo[mi]=1
+for(let s=1;s<=6;s++)mSt[mi][s] +=ms.statusInflicted[s]
+}
+}
+if(!bo.won){allWon=false
+gauntletEhp=(bo.enemyRemainingHpPct + (nb - 1 - bi)) / nb
+for(let rem=bi + 1;rem<nb;rem++)bEhpPct[rem] +=1.0
+break
+}
+}
+if(trackMonStats){for(let mi=0;mi<nt&&mi<MAX_BATTLE_MONS;mi++){if(runKo[mi])mKo[mi] +=1.0
+}
+}
+if(allWon){totalWins +=1.0
+if((trackMonStats||captureReplays)&&winSamples.length<24)winSamples.push({runIdx:r,rounds:sumRounds})
+}else if((trackMonStats||captureReplays)&&lossSamples.length<24){lossSamples.push({runIdx:r,rounds:sumRounds})
+}
+totalRounds +=sumRounds
+totalEhpPct +=gauntletEhp
+if(anyStall)totalStalls +=1.0
+let surv=0,cHp=0.0,mHp=0.0
+for(let i=0;i<allies.length;i++){mHp +=allies[i].maxHp
+if(allies[i].hp>0){surv +=1
+cHp +=allies[i].hp
+}
+}
+totalSurv +=surv
+totalHpPct +=mHp>0.0?cHp / mHp:0.0
+}else{let wSum=0.0,wWin=0.0,wRnd=0.0,wSurv=0.0,wHp=0.0,wEhp=0.0,wSt=0.0
+let allBWon=true
+for(let bi=0;bi<nb;bi++){if(prepared[bi].hasTeamCache)initAllyRuntimesFromPrepared(prepared[bi],allies)
+else initAllyRuntimes(gd,team,prepared[bi].effectiveLevelCap,prepared[bi].spec.inZone,allies,false,battleAllyEliteCap(prepared[bi].spec),prepared[bi].spec.allyShinyBonus)
+const bo=runBattleInplace(gd,prepared[bi],allies,rng,trackMonStats)
+const wt=prepared[bi].spec.weight>0.0?prepared[bi].spec.weight:1.0
+wSum +=wt
+if(bo.won){bWins[bi] +=1.0
+wWin +=wt
+}else{allBWon=false
+}
+bRounds[bi] +=bo.rounds
+wRnd +=wt*bo.rounds
+bSurv[bi] +=bo.survivors
+wSurv +=wt*bo.survivors
+bHpPct[bi] +=bo.remainingHpPct
+wHp +=wt*bo.remainingHpPct
+bEhpPct[bi] +=bo.enemyRemainingHpPct
+wEhp +=wt*bo.enemyRemainingHpPct
+if(bo.stalled){bStalls[bi] +=1.0
+wSt +=wt
+}
+if(trackMonStats){for(let mi=0;mi<nt&&mi<bo.monStats.length&&mi<MAX_BATTLE_MONS;mi++){const ms=bo.monStats[mi]
+mDmg[mi] +=ms.damageDealt
+mDot[mi] +=ms.dotDamage
+mTaken[mi] +=ms.damageTaken
+if(ms.ko)mKo[mi] +=1.0
+for(let s=1;s<=6;s++)mSt[mi][s] +=ms.statusInflicted[s]
+}
+}
+}
+const denom=Math.max(1e-9,wSum)
+totalWins +=wWin / denom
+totalRounds +=wRnd / denom
+totalSurv +=wSurv / denom
+totalHpPct +=wHp / denom
+totalEhpPct +=wEhp / denom
+totalStalls +=wSt / denom
+if(trackMonStats||captureReplays){if(allBWon&&winSamples.length<24)winSamples.push({runIdx:r,rounds:wRnd / denom})
+else if(!allBWon&&lossSamples.length<24)lossSamples.push({runIdx:r,rounds:wRnd / denom})
+}
+}
+if(canEarlyStop){const done=r + 1
+const rem=runs - done
+if(rem>0){if(earlyStop.minWinRate>0.0){if((totalWins + rem) / fullDruns<earlyStop.minWinRate - 1e-9){actualRuns=done
+aborted=true
+break
+}
+}
+if(earlyStop.enableScoreCutoff){let upperScore=0.0
+const maxWr=(totalWins + rem) / fullDruns
+const speedQualifies=Boolean(earlyStop.speedFarm)&&totalStalls<=1e-9&&maxWr>=0.95 - 1e-9
+if(speedQualifies){const teamRatio=nt / objTs
+const minAvgRounds=(totalRounds + rem) / fullDruns
+const qualLin=100.0*(totalWins + rem) + 35.0*(done - totalEhpPct + rem) + 0.25*(totalSurv / objTs + rem*teamRatio) + 0.15*(totalHpPct + rem)
+upperScore=qualLin / fullDruns + 40.0 + 0.8*Math.max(0.0,60.0 - minAvgRounds)
+}else{const curSumLin=100.0*totalWins + 35.0*(done - totalEhpPct) + 1.5*(totalSurv / objTs) + totalHpPct - 2.0*totalStalls
+upperScore=(curSumLin + rem*maxRunLin) / fullDruns
+}
+if(earlyStop.multiNonGauntlet&&nb>1){let minBw=bWins[0]
+let maxBehp=bEhpPct[0]
+for(let bi=1;bi<nb;bi++){if(bWins[bi]<minBw)minBw=bWins[bi]
+if(bEhpPct[bi]>maxBehp)maxBehp=bEhpPct[bi]
+}
+upperScore +=((minBw + rem) / fullDruns)*20.0 + (1.0 - maxBehp / fullDruns)*10.0
+}
+if(upperScore<=earlyStop.cutoffScore - 1e-9){actualRuns=done
+aborted=true
+break
+}
+}
+}
+}
+}
+res.aborted=aborted
+res.runs=actualRuns
+const druns=Math.max(1,actualRuns)
+res.win_rate=totalWins / druns
+res.avg_rounds=totalRounds / druns
+res.avg_survivors=totalSurv / druns
+res.avg_remaining_hp_pct=totalHpPct / druns
+res.avg_enemy_remaining_hp_pct=totalEhpPct / druns
+res.stall_rate=totalStalls / druns
+if((trackMonStats||captureReplays)&&!aborted){if(winSamples.length){let bestR=winSamples[0].runIdx
+let bestDiff=Math.abs(winSamples[0].rounds - res.avg_rounds)
+for(let i=0;i<winSamples.length;i++){const ws=winSamples[i]
+const df=Math.abs(ws.rounds - res.avg_rounds)
+if(df<bestDiff||(df===bestDiff&&ws.runIdx<bestR)){bestDiff=df
+bestR=ws.runIdx
+}
+}
+res.win_replay_run=bestR
+if(captureReplays){res.has_win_replay=true
+res.win_replay=traceSingleRun(gd,team,prepared,gauntlet,seed,bestR)
+}
+}
+if(lossSamples.length){let bestR=lossSamples[0].runIdx
+let bestDiff=Math.abs(lossSamples[0].rounds - res.avg_rounds)
+for(let i=0;i<lossSamples.length;i++){const ls=lossSamples[i]
+const df=Math.abs(ls.rounds - res.avg_rounds)
+if(df<bestDiff||(df===bestDiff&&ls.runIdx<bestR)){bestDiff=df
+bestR=ls.runIdx
+}
+}
+res.loss_replay_run=bestR
+if(captureReplays){res.has_loss_replay=true
+res.loss_replay=traceSingleRun(gd,team,prepared,gauntlet,seed,bestR)
+}
+}
+}
+res.per_battle=new Array(nb)
+for(let bi=0;bi<nb;bi++){res.per_battle[bi]={id:battles[bi].id||`battle_${bi}`,win_rate:bWins[bi] / druns,avg_rounds:bRounds[bi] / druns,avg_survivors:bSurv[bi] / druns,avg_remaining_hp_pct:bHpPct[bi] / druns,avg_enemy_remaining_hp_pct:bEhpPct[bi] / druns,stall_rate:bStalls[bi] / druns
+}
+}
+if(trackMonStats&&!aborted){let sumAllDmg=0.0
+for(let mi=0;mi<nt;mi++)sumAllDmg +=mDmg[mi]
+const battleDiv=gauntlet?druns:druns*nb
+const refPb=prepared[nb - 1]
+let refFoe=null
+if(refPb.spec.enemies.length){const fspec=refPb.spec.enemies[refPb.spec.enemies.length - 1]
+const fsp=gd.getSpecies(fspec.id)
+if(fsp){refFoe=makeMonRuntime({spec:fspec,sp:fsp,isFoe:true,inZone:refPb.spec.inZone,flv:fspec.level,stats:calcStats(gd,fsp,fspec,fspec.level,false),hpMult:1.0,maxHp:1,hp:1,status:StatusKind.NONE,confused:0
+})
+}
+}
+const monCnt=Math.min(nt,MAX_BATTLE_MONS)
+res.per_mon=new Array(monCnt)
+for(let mi=0;mi<monCnt;mi++){let primaryMove=""
+let statusMove=null
+if(refFoe&&refFoe.sp){let mspec=team[mi]
+if(mspec.shiny&&gd.isShinyLocked(mspec.id))mspec={...mspec,shiny:false}
+const msp=gd.getSpecies(mspec.id)
+if(msp){const capT=battleAllyEliteCap(refPb.spec)
+const flv=fightLevel(mspec,refPb.effectiveLevelCap,false)
+const rtA=makeMonRuntime({spec:mspec,sp:msp,isFoe:false,inZone:refPb.spec.inZone,flv,stats:calcStats(gd,msp,mspec,flv,true,capT,refPb.spec.allyShinyBonus),hpMult:1.0,maxHp:1,hp:1,status:StatusKind.NONE,confused:0,allyEliteCap:capT,shinyBonusOverride:refPb.spec.allyShinyBonus
+})
+const ymv=pickMoveYnSingle(gd,rtA,refFoe,refPb.weatherMults,true)
+if(ymv.moveIdx>=0)primaryMove=gd.moves[ymv.moveIdx].key
+const smv=pickStatusHs(gd,rtA,refFoe)
+if(smv.found&&smv.moveIdx>=0)statusMove=gd.moves[smv.moveIdx].key
+}
+}
+res.per_mon[mi]={slot:mi,id:team[mi].id,level:team[mi].level,ban:team[mi].banKeys.slice(),avg_damage:mDmg[mi] / druns,damage_share:sumAllDmg>0.0?mDmg[mi] / sumAllDmg:0.0,avg_dot_damage:mDot[mi] / druns,avg_taken:mTaken[mi] / druns,ko_rate:mKo[mi] / battleDiv,status_inflictions:{burn:mSt[mi][StatusKind.BURN] / druns,poison:mSt[mi][StatusKind.POISON] / druns,sleep:mSt[mi][StatusKind.SLEEP] / druns,freeze:mSt[mi][StatusKind.FREEZE] / druns,paralysis:mSt[mi][StatusKind.PARALYSIS] / druns,confusion:mSt[mi][StatusKind.CONFUSION] / druns
+},primary_move:primaryMove,status_move:statusMove
+}
+}
+}
+return res
+}
+runMonteCarlo.co=runMonteCarloCo
 function simulateFromRequest(gd,req){const team=[]
 if(Array.isArray(req.team)){if(req.team.length>MAX_BATTLE_MONS)throw new Error("Team size exceeds maximum battle limit (16)")
 for(const item of req.team){const ms=parseMonSpec(gd,item,50,true)
@@ -6462,6 +6717,30 @@ const out=formatSimResult(sim,team)
 out.mode="simulate"
 return out
 }
+async function simulateFromRequestCo(gd,req,pause=null){const team=[]
+if(Array.isArray(req.team)){if(req.team.length>MAX_BATTLE_MONS)throw new Error("Team size exceeds maximum battle limit (16)")
+for(const item of req.team){const ms=parseMonSpec(gd,item,50,true)
+if(!gd.getSpecies(ms.id))throw new Error(`Unknown team species id: ${ms.id}`)
+team.push(ms)
+}
+}
+const battles=[]
+if(Array.isArray(req.battles)){for(const b of req.battles)battles.push(parseBattleSpec(gd,b))
+}else if(req.battle&&typeof req.battle==="object"){battles.push(parseBattleSpec(gd,req.battle))
+}
+if(!team.length||!battles.length)throw new Error("simulate requires non-empty 'team' and 'battle'/'battles'")
+const gauntlet=Boolean(req.gauntlet)
+const runs=Math.max(1,Math.trunc(Number(req.runs??400)))
+const seed=Math.trunc(Number(req.seed??42))
+const captureReplays=req.capture_replay!=null?Boolean(req.capture_replay):true
+const trackMonStats=req.track_mon_stats!=null?Boolean(req.track_mon_stats):true
+const earlyStop=req.min_win_rate!=null?{minWinRate:Number(req.min_win_rate)}:null
+const sim=await runMonteCarloCo(gd,team,battles,gauntlet,runs,seed,{trackMonStats,captureReplays,earlyStop},pause)
+const out=formatSimResult(sim,team)
+out.mode="simulate"
+return out
+}
+simulateFromRequest.co=simulateFromRequestCo
 return{tasteToJson,monSpecToJson,getGemPriceForSpecies,CUM_XP_BASE,
 calcMonGrowthCost,
 calcTeamGrowthUnits,calcMonRankStepMarginalUnits,projectMonGrowthInplace,buildLevelBreakpoints,formatSimResult,tasteMult,fightLevel,calcStats,hpLevelScale,calcMaxHp,calcRankAura,calcRaidAura,applyRaidAuraToBattle,battleAllyEliteCap,resolveZoneKnobs,resolveWeatherDamage,statusStatMult,isHardCc,isMoveBanned,banIsEffective,makeChosenMove,makeStruggle,mainMoveDe,bestMoveAgainstX,dittoEffective,calcDamageCn,pickMoveYn,pickMoveYnSingle,pickGuaranteedKoMn,pickStatusHs,pickCounterAn,pickCounterTn,matchupXt,calcEnemyDmgMult,calcEnemyHpMult,resolveSlots,cloneRuntime,buildEnemyCacheForPreparedBattle,bindTeamToPreparedBattle,prepareBattle,clonePreparedBattleShallow,initAllyRuntimesFromPrepared,initAllyRuntimes,runBattleInplace,traceSingleRun,runMonteCarlo,simulateFromRequest}
@@ -6788,6 +7067,10 @@ return k
 function runEvalJob(gd,ctx,prepared,team,off,runs,cutoff,stats){
 const es=cutoff> -1e17?{enableScoreCutoff:true,cutoffScore:cutoff,minWinRate: -1.0,...ctx.es}:null
 return runMonteCarlo(gd,team,ctx.battles,ctx.gauntlet,runs,ctx.seed + off,{trackMonStats:Boolean(stats),captureReplays:false,earlyStop:es,basePrepared:prepared,assumeBrought:0})
+}
+function runEvalJobCo(gd,ctx,prepared,team,off,runs,cutoff,stats,pause){
+const es=cutoff> -1e17?{enableScoreCutoff:true,cutoffScore:cutoff,minWinRate: -1.0,...ctx.es}:null
+return runMonteCarlo.co(gd,team,ctx.battles,ctx.gauntlet,runs,ctx.seed + off,{trackMonStats:Boolean(stats),captureReplays:false,earlyStop:es,basePrepared:prepared,assumeBrought:0},pause)
 }
 function prepareEvalContext(gd,ctx){
 return ctx.battles.map(b=>prepareBattle(gd,b,[]))
@@ -7116,6 +7399,35 @@ const r=runMonteCarlo(gd,team,battles,gauntlet,rcnt,params.seed + seedOff,{					
 					const gPen=growthPenalty(team)
 return[computeTeamObjective(r,targetTeamSize,multiNonGauntlet,speedFarm) - gPen,r]
 }
+const evalTeamStep=function*(team, seedOff = 0,runsOverride=0,cutoffScore= -1e18,minWinRate= -1.0){
+const rcnt=runsOverride>0?runsOverride:evalRuns
+if(avoidTeams&&tooAlike(team))return[-1e9,{aborted:true,runs:0,win_rate:0,avg_rounds:0}]
+if(ready.size||pruned.size){
+const key=orderedTeamKey(team,seedOff,rcnt)
+const hit=ready.get(key)
+if(hit){
+searchRuns +=hit.runs
+return[computeTeamObjective(hit,targetTeamSize,multiNonGauntlet,speedFarm) - growthPenalty(team),hit]
+}
+if(cutoffScore> -1e17&&pruned.has(key))return[-1e9,{aborted:true,runs:0}]
+}
+const es=
+cutoffScore> -1e17||minWinRate>0.0
+?{enableScoreCutoff:cutoffScore> -1e17,cutoffScore,objectiveTeamSize:targetTeamSize,multiNonGauntlet,minWinRate:minWinRate>0.0?minWinRate: -1.0,speedFarm
+}
+:null
+const r=(yield{mc:[gd,team,battles,gauntlet,rcnt,params.seed + seedOff,{						trackMonStats: false,
+						captureReplays: false,
+						earlyStop:es,basePrepared:prepared,assumeBrought:0
+					}]})||runMonteCarlo(gd,team,battles,gauntlet,rcnt,params.seed + seedOff,{						trackMonStats: false,
+						captureReplays: false,
+						earlyStop:es,basePrepared:prepared,assumeBrought:0
+					})
+					searchRuns += r.runs
+					if (r.aborted) return [-1e9, r]
+					const gPen=growthPenalty(team)
+return[computeTeamObjective(r,targetTeamSize,multiNonGauntlet,speedFarm) - gPen,r]
+}
 const evalBatch=(teamsToEval,seedOff,runsOverride=0,initialCutoff= -1e18,keepTopK=1)=>{const n=teamsToEval.length
 const results=new Array(n)
 if(!n)return results
@@ -7238,12 +7550,12 @@ scored.sort((a,b)=>b.score - a.score)
 if(scored.length>bw)scored.length=bw
 for(let i=0;i<scored.length;i++)keptSigs.add(teamSignature(scored[i].team))
 if(step===0&&bw>=2&&totalSteps>1){let tailReplace=0
-const injectAnchor=ci=>{if(ci<0||!canAddToTeam(gd,requiredMons,stage2Pool[ci],constraints))return
+const injectAnchor=function*(ci){if(ci<0||!canAddToTeam(gd,requiredMons,stage2Pool[ci],constraints))return
 const t=[...requiredMons,stage2Pool[ci]]
 const sig=teamSignature(t)
 if(keptSigs.has(sig))return
 keptSigs.add(sig)
-const[sc,sr]=evalTeamFast(t,stepSeed,stepRuns)
+const[sc,sr]=yield*evalTeamStep(t,stepSeed,stepRuns)
 if(sc<= -1e8)return
 if(scored.length<bw){scored.push({team:t,score:sc,sim:sr})
 }else if(tailReplace + 1<scored.length){scored[scored.length - 1 - tailReplace++]={team:t,score:sc,sim:sr}
@@ -7256,7 +7568,7 @@ if(cscores[ci].dot_score>bestDotV&&canAddToTeam(gd,requiredMons,stage2Pool[ci],c
 bestDotCi=ci
 }
 }
-injectAnchor(bestDotCi)
+yield*injectAnchor(bestDotCi)
 }
 if(speedFarm){let bestBurstCi= -1
 let bestBurstV=0.0
@@ -7265,7 +7577,7 @@ if(cscores[ci].burst_score>bestBurstV&&canAddToTeam(gd,requiredMons,stage2Pool[c
 bestBurstCi=ci
 }
 }
-injectAnchor(bestBurstCi)
+yield*injectAnchor(bestBurstCi)
 }
 if(constraints.maxLegends===1&&constraints.maxMegas===1){let topCi= -1
 for(let i=0;i<byOverall.length;i++){const ci=byOverall[i]
@@ -7279,7 +7591,7 @@ if(tsp&&tsp.isLegendOrMythical()&&tsp.isMega){for(let i=0;i<byOverall.length;i++
 if(!inShortlist.has(ci))continue
 if(!canAddToTeam(gd,requiredMons,stage2Pool[ci],constraints))continue
 const nsp=gd.getSpecies(stage2Pool[ci].id)
-if(nsp&&nsp.isLegendOrMythical()&&!nsp.isMega){injectAnchor(ci)
+if(nsp&&nsp.isLegendOrMythical()&&!nsp.isMega){yield*injectAnchor(ci)
 break
 }
 }
@@ -7292,7 +7604,7 @@ emitProgress(10 + ((step + 1) / totalSteps)*34,`搜索初始阵容 (${step + 1}/
 }
 for(let i=0;i<beam.length;i++){const bs=beam[i]
 if(!bs.team.length)continue
-if(bs.score< -1e8){const[sc,sr]=evalTeamFast(bs.team,100)
+if(bs.score< -1e8){const[sc,sr]=yield*evalTeamStep(bs.team,100)
 bs.score=sc
 bs.sim=sr
 }
@@ -7334,7 +7646,7 @@ curSim=bestSim
 }
 emitProgress(10 + ((si + 1) / Math.max(1,startSeeds.length))*34,"搜索初始阵容")
 if(!cur.length)continue
-if(curScore< -1e8){const[sc,sr]=evalTeamFast(cur,100)
+if(curScore< -1e8){const[sc,sr]=yield*evalTeamStep(cur,100)
 curScore=sc
 curSim=sr
 }
@@ -7443,8 +7755,9 @@ if(!speedFarm){if(topWr>=0.999)break
 emitProgress(70 + (tround / Math.max(1,twoRounds))*10,"组合微调")
 const bestT=poolTeams[0]
 if(bestT.team.length - fixedPrefix<2)break
-const diag=runMonteCarlo(gd,bestT.team,battles,gauntlet,evalRuns,params.seed + 200 + tround,{trackMonStats:true,captureReplays:false,basePrepared:prepared
-})
+const diag=((yield{mc:[gd,bestT.team,battles,gauntlet,evalRuns,params.seed + 200 + tround,{trackMonStats:true,captureReplays:false,basePrepared:prepared
+}]})||runMonteCarlo(gd,bestT.team,battles,gauntlet,evalRuns,params.seed + 200 + tround,{trackMonStats:true,captureReplays:false,basePrepared:prepared
+}))
 const mutSlots=[]
 for(let s=fixedPrefix;s<bestT.team.length;s++)mutSlots.push(s)
 mutSlots.sort((a,b)=>diag.per_mon[a].damage_share - diag.per_mon[b].damage_share)
@@ -7526,7 +7839,7 @@ for(let i=0;i<extLegs.length;i++){for(let j=0;j<extRegs.length;j++){tryPushPair(
 }
 }
 const pairSeed=220 + tround
-const[refSc]=evalTeamFast(bestT.team,pairSeed)
+const[refSc]=yield*evalTeamStep(bestT.team,pairSeed)
 let bestSc=refSc + 0.05
 yield* prefetch(pairTeams,pairSeed,evalRuns,bestSc,1,[bestSc])
 const pairRes=evalBatch(pairTeams,pairSeed,0,bestSc)
@@ -7546,7 +7859,7 @@ twoSwapChanged=true
 if(twoSwapChanged&&preTwoSwapTop&&params.beamWidth>1&&poolTeams.length){if(teamSignature(preTwoSwapTop.team)!==teamSignature(poolTeams[0].team)){poolTeams.splice(1,0,preTwoSwapTop)
 }
 }
-if(twoSwapChanged&&poolTeams.length>1&&params.beamWidth<=1){const[sc100,sr100]=evalTeamFast(poolTeams[0].team,100)
+if(twoSwapChanged&&poolTeams.length>1&&params.beamWidth<=1){const[sc100,sr100]=yield*evalTeamStep(poolTeams[0].team,100)
 poolTeams[0].score=sc100
 poolTeams[0].sim=sr100
 }
@@ -7562,7 +7875,7 @@ if(!canAddToTeam(gd,trial,stage2Pool[ci],constraints,slot))continue
 trial[slot]=stage2Pool[ci]
 const sig=teamSignature(trial)
 if(seenSigs.has(sig))continue
-const[sc,sr]=evalTeamFast(trial,100,0,bestSc)
+const[sc,sr]=yield*evalTeamStep(trial,100,0,bestSc)
 if(sc>bestSc){bestSc=sc
 bestCi=ci
 bestSr=sr
@@ -7863,7 +8176,7 @@ if((keepClassic||!finalists.length)&&params.beamWidth>1&&poolTeams.length>1){con
 if(verifyCount>1){
 const verifyRuns=Math.max(evalRuns*2,80)
 yield* prefetch(poolTeams.slice(0,verifyCount).map(p=>p.team),150,verifyRuns)
-for(let idx=0;idx<verifyCount;idx++){const[vsc,vsr]=evalTeamFast(poolTeams[idx].team,150,verifyRuns)
+for(let idx=0;idx<verifyCount;idx++){const[vsc,vsr]=yield*evalTeamStep(poolTeams[idx].team,150,verifyRuns)
 poolTeams[idx].score=vsc
 poolTeams[idx].sim=vsr
 emitProgress(80 + ((idx + 1) / Math.max(1,verifyCount))*6,"复核候选阵容")
@@ -7890,7 +8203,7 @@ if((!refineActive||finalists.length>refinedCount)&&((params.optimizeBans&&anyBos
 for(let fi=refineActive?refinedCount:0;fi<finalists.length;fi++){const team=finalists[fi]
 const origBanMoves=team.map(m=>m.banMoves.slice())
 const origBanKeys=team.map(m=>m.banKeys.slice())
-let[baseSc,baseSr]=evalTeamFast(team,300)
+let[baseSc,baseSr]=yield*evalTeamStep(team,300)
 for(let mi=0;mi<team.length;mi++){const sp=gd.getSpecies(team[mi].id)
 if(!sp)continue
 let maxLearnLv=1
@@ -7915,7 +8228,7 @@ if(wasBanned){const isStage2Preban=Boolean(pbForMon&&pbForMon.includes(bidx))
 if(!isStage2Preban)continue
 team[mi].banMoves=team[mi].banMoves.filter(x=>x!==bidx)
 team[mi].banKeys=team[mi].banKeys.filter(x=>x!==bkey)
-const[sc,sr]=evalTeamFast(team,300,0, -1e18,minWrFloor)
+const[sc,sr]=yield*evalTeamStep(team,300,0, -1e18,minWrFloor)
 if(sc> -1e8&&(sr.win_rate>=baseSr.win_rate + 0.015||(sr.win_rate>=minWrFloor - 1e-9&&sc>=baseSc - 0.1))){baseSc=sc
 baseSr=sr
 }else{team[mi].banMoves.push(bidx)
@@ -7923,7 +8236,7 @@ team[mi].banKeys.push(bkey)
 }
 }else{team[mi].banMoves.push(bidx)
 team[mi].banKeys.push(bkey)
-const[sc,sr]=evalTeamFast(team,300,0, -1e18,minWrFloor)
+const[sc,sr]=yield*evalTeamStep(team,300,0, -1e18,minWrFloor)
 const minDelta=speedFarm?0.35:0.3
 if(sc> -1e8&&(sr.win_rate>=baseSr.win_rate + 0.015||(sr.win_rate>=minWrFloor - 1e-9&&sc>baseSc + minDelta))){baseSc=sc
 baseSr=sr
@@ -7962,8 +8275,8 @@ cp.banKeys=origBanKeys[mi].slice()
 return cp
 })
 const banVerifyRuns=Math.max(evalRuns*2,160)
-const[preSc,preSr]=evalTeamFast(preTeam,350,banVerifyRuns)
-const[curSc,curSr]=evalTeamFast(team,350,banVerifyRuns)
+const[preSc,preSr]=yield*evalTeamStep(preTeam,350,banVerifyRuns)
+const[curSc,curSr]=yield*evalTeamStep(team,350,banVerifyRuns)
 const passesBanGate=(candSc,candSr)=>{if(candSr.win_rate>=preSr.win_rate + 0.015 - 1e-9)return true
 if(speedFarm&&preSr.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9&&candSr.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9&&preSr.stall_rate<=1e-9&&candSr.stall_rate<=1e-9){const saved=preSr.avg_rounds - candSr.avg_rounds
 const relSaved=preSr.avg_rounds>0?saved / preSr.avg_rounds:0
@@ -7982,7 +8295,7 @@ trialTeam[d.mi].banKeys=trialTeam[d.mi].banKeys.filter(x=>x!==d.moveKey)
 }else{trialTeam[d.mi].banMoves.push(d.moveIdx)
 trialTeam[d.mi].banKeys.push(d.moveKey)
 }
-const[tSc,tSr]=evalTeamFast(trialTeam,350,banVerifyRuns)
+const[tSc,tSr]=yield*evalTeamStep(trialTeam,350,banVerifyRuns)
 if(passesBanGate(tSc,tSr)&&tSc>bestTrialSc){bestTrialSc=tSc
 bestTrialTeam=trialTeam
 }
@@ -8004,7 +8317,7 @@ if(growth){emitProgress(90,"收敛最低养成投入方案")
 					const trimOff = refineActive ? 950 : 0
 for(let fi=0;fi<finalists.length;fi++){const team=finalists[fi]
 						const untrimmed = team.map(cloneMonSpec)
-						const [, peakSr] = evalTeamFast(team, trimOff, trimRuns)
+						const [, peakSr] = yield*evalTeamStep(team, trimOff, trimRuns)
 if(growth.peak&&peakSr.win_rate<0.3)continue
 const passesTrim=candSr=>{if(candSr.win_rate<peakSr.win_rate - 0.005 - 1e-9)return false
 if(speedFarm&&peakSr.win_rate>=0.99&&candSr.avg_rounds>peakSr.avg_rounds*1.05 + 0.3)return false
@@ -8024,7 +8337,7 @@ bestIdx=i
 if(bestIdx<0)break
 const savedRk=team[bestIdx].rank
 team[bestIdx].rank=savedRk - 1
-const [, candSr] = evalTeamFast(team, trimOff, trimRuns)
+const [, candSr] = yield*evalTeamStep(team, trimOff, trimRuns)
 if(passesTrim(candSr)){continue
 }
 team[bestIdx].rank=savedRk
@@ -8042,7 +8355,7 @@ let bestLv=team[i].level
 const savedLv=team[i].level
 while(lo<=hi){const mid=(lo + hi)>>1
 team[i].level=bps[mid]
-const [, candSr] = evalTeamFast(team, trimOff, trimRuns)
+const [, candSr] = yield*evalTeamStep(team, trimOff, trimRuns)
 if(passesTrim(candSr)){bestLv=bps[mid]
 hi=mid - 1
 }else{lo=mid + 1
@@ -8052,8 +8365,8 @@ team[i].level=bestLv<=savedLv?bestLv:savedLv
 }
 }
 if(refineActive){
-const[,fullSr]=evalTeamFast(untrimmed,1300,600)
-const[,trimSr]=evalTeamFast(team,1300,600)
+const[,fullSr]=yield*evalTeamStep(untrimmed,1300,600)
+const[,trimSr]=yield*evalTeamStep(team,1300,600)
 if(trimSr.win_rate<fullSr.win_rate - (growth.peak?0.005:0.015))finalists[fi]=untrimmed
 }
 }
@@ -8073,13 +8386,13 @@ ahead.push(t)
 }
 yield* prefetch(ahead,leadOff,leadRuns)
 }
-let[baseLeadSc]=evalTeamFast(team, leadOff, leadRuns)
+let[baseLeadSc]=yield*evalTeamStep(team, leadOff, leadRuns)
 let bestSlot=0
 let bestLeadSc=baseLeadSc
 for(let k=1;k<team.length;k++){const tmp=team[0]
 team[0]=team[k]
 team[k]=tmp
-const[sc]=evalTeamFast(team, leadOff, leadRuns)
+const[sc]=yield*evalTeamStep(team, leadOff, leadRuns)
 team[k]=team[0]
 team[0]=tmp
 if(sc>bestLeadSc + 1e-6){bestLeadSc=sc
@@ -8102,7 +8415,7 @@ bestXtIdx=k
 if(bestXtIdx>0){const tmp=team[0]
 team[0]=team[bestXtIdx]
 team[bestXtIdx]=tmp
-const[scCheck]=evalTeamFast(team, leadOff, leadRuns)
+const[scCheck]=yield*evalTeamStep(team, leadOff, leadRuns)
 if(scCheck<baseLeadSc - 1e-6){team[bestXtIdx]=team[0]
 team[0]=tmp
 }
@@ -8116,8 +8429,9 @@ emitProgress(92,"高精度胜率复核")
 const finalReady=params.captureReplay?null:yield* prefetch(finalists,0,finalRuns, -1e18,0,[],true)
 for(let fi=0;fi<finalists.length;fi++){
 const team=finalists[fi]
-const sim=finalReady?.get(orderedTeamKey(team,0,finalRuns))||runMonteCarlo(gd,team,battles,gauntlet,finalRuns,params.seed,{trackMonStats:true,captureReplays:params.captureReplay,basePrepared:prepared
-})
+const sim=finalReady?.get(orderedTeamKey(team,0,finalRuns))||((yield{mc:[gd,team,battles,gauntlet,finalRuns,params.seed,{trackMonStats:true,captureReplays:params.captureReplay,basePrepared:prepared
+}]})||runMonteCarlo(gd,team,battles,gauntlet,finalRuns,params.seed,{trackMonStats:true,captureReplays:params.captureReplay,basePrepared:prepared
+}))
 const score=computeTeamObjective(sim,targetTeamSize,multiNonGauntlet,speedFarm)
 let avgTaken=0.0
 let maxShare=0.0
@@ -8708,7 +9022,7 @@ res=base
 const capped=battles.every(b=>!b.inZone&&b.levelCap>0)?Math.max(...battles.map(b=>b.levelCap)):100
 const lvCap=sp.growth.levelCap>0?Math.min(100,sp.growth.levelCap):Math.min(100,capped)
 const plan=yield* planGrowthWithResources({gd,battles,gauntlet,pool:pool.map(cloneMonSpec),constraints:{...c,maxLegends:c.maxLegends<0&&battles.some(b=>(b.inZone||b.kind===BattleKind.GYM)&&b.elite>0)?gd.cfg.eliteLegends:c.maxLegends},sp,baseTeam:baseTop.team,baseWin:baseTop.sim.win_rate,growthLevelCap:lvCap,onProgress:onP?(pct,label)=>onP({pct,label}):null})
-const sim=plan&&plan.steps.length?runMonteCarlo(gd,plan.team,battles,gauntlet,sp.finalRuns,sp.seed,{trackMonStats:true}):null
+const sim=plan&&plan.steps.length?((yield{mc:[gd,plan.team,battles,gauntlet,sp.finalRuns,sp.seed,{trackMonStats:true}]})||runMonteCarlo(gd,plan.team,battles,gauntlet,sp.finalRuns,sp.seed,{trackMonStats:true})):null
 const quicker=sim&&sp.speedFarm&&sim.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9&&sim.avg_rounds<baseTop.sim.avg_rounds - 0.3
 const helps=Boolean(sim&&(sim.win_rate>=baseTop.sim.win_rate + 0.02||quicker))
 growthInfo={mode:"resources",base_win_rate:baseTop.sim.win_rate,helps,as_is_win_rate:helps?plan.startRate:null,steps:helps?plan.steps:[]}
@@ -8737,7 +9051,7 @@ const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] 
 								if (x.origRank >= 0) x.rank = Math.min(x.rank, x.origRank)
 								return x
 							})
-							growthInfo.as_is_win_rate = runMonteCarlo(gd, asIs, battles, gauntlet, 400, sp.seed, {trackMonStats: false}).win_rate
+							growthInfo.as_is_win_rate = ((yield{mc:[gd, asIs, battles, gauntlet, 400, sp.seed, {trackMonStats: false}]})||runMonteCarlo(gd, asIs, battles, gauntlet, 400, sp.seed, {trackMonStats: false})).win_rate
 }
 }
 }
@@ -8754,7 +9068,7 @@ const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] 
 })),candidate_rankings:res.candidate_rankings
 }
 }
-return{monSpecToJson,formatSimResult,isCandidateExcluded,canAddToTeam,analyticalRa,analyticalBossStatus,SPEED_FARM_MIN_WIN_RATE,SPEED_FARM_BASE_BONUS,SPEED_FARM_ROUND_CAP,SPEED_FARM_ROUND_WEIGHT,computeTeamObjective,classifyRole,computeCandidateScores,makeCandidateDedupKey,isSamePoolCand,recommendTeams,parseRecommendConstraints,parseSearchParams,recommendFromRequest,recommendFromRequestAsync,runEvalJob,prepareEvalContext}
+return{monSpecToJson,formatSimResult,isCandidateExcluded,canAddToTeam,analyticalRa,analyticalBossStatus,SPEED_FARM_MIN_WIN_RATE,SPEED_FARM_BASE_BONUS,SPEED_FARM_ROUND_CAP,SPEED_FARM_ROUND_WEIGHT,computeTeamObjective,classifyRole,computeCandidateScores,makeCandidateDedupKey,isSamePoolCand,recommendTeams,parseRecommendConstraints,parseSearchParams,recommendFromRequest,recommendFromRequestAsync,runEvalJob,runEvalJobCo,prepareEvalContext}
 })()
 __mods["side_modes"]=(()=>{const{Rng,jsRound,jsFnv1a}=__mods.rng
 const{MAX_BATTLE_MONS,StatusKind,parseMonSpec,parseBattleSpec,parseGrowthOptions}=__mods.data_loader
@@ -9482,6 +9796,442 @@ const mineForK=useGrowth?trimMineForAllies(entryFull.preTrimMine,subLent):entryF
 let bestK=buildRecEntry(mineForK,subLent,1,true,entryFull.preTrimMine)
 if(entry0){const compatFrom0=selectCompatLentAllies(entry0.preTrimMine,k)
 if(compatFrom0.length===k){const altMineForK=useGrowth?trimMineForAllies(entry0.preTrimMine,compatFrom0):entry0.mineSlice
+const altK=buildRecEntry(altMineForK,compatFrom0,1,true,entry0.preTrimMine)
+if(isBetterRaidSim(altK,bestK))bestK=altK
+}
+}
+bestAtK[k]=bestK
+}
+let chosenK=0
+const wr0=entry0?Number(entry0.rec.win_rate||0):0
+if(!speedFarm){let hitTargetK= -1
+let maxWr=wr0
+for(let k=0;k<=maxBorrowed;k++){const ek=bestAtK[k]
+if(!ek)continue
+const wr=Number(ek.rec.win_rate||0)
+if(wr>maxWr)maxWr=wr
+if(hitTargetK<0&&wr>=RAID_SMART_NO_BORROW_WIN_RATE - 1e-9){hitTargetK=k
+}
+}
+if(hitTargetK>=0){chosenK=hitTargetK
+}else if(maxWr>wr0 + 0.01){for(let k=1;k<=maxBorrowed;k++){if(bestAtK[k]&&Number(bestAtK[k].rec.win_rate||0)>=maxWr - 0.005 - 1e-9){chosenK=k
+break
+}
+}
+}
+}else{const qualifiedKs=[]
+let maxWr=wr0
+for(let k=0;k<=maxBorrowed;k++){const ek=bestAtK[k]
+if(!ek)continue
+const wr=Number(ek.rec.win_rate||0)
+if(wr>maxWr)maxWr=wr
+if(wr>=SPEED_FARM_MIN_WIN_RATE - 0.005 - 1e-9)qualifiedKs.push(k)
+}
+if(qualifiedKs.length>0){let minRounds=Infinity
+for(const k of qualifiedKs){const rds=Number(bestAtK[k].rec.avg_rounds||Infinity)
+if(rds<minRounds)minRounds=rds
+}
+chosenK=qualifiedKs[0]
+for(const k of qualifiedKs){if(Number(bestAtK[k].rec.avg_rounds||Infinity)<=minRounds + 0.25 + 1e-9){chosenK=k
+break
+}
+}
+}else if(maxWr>wr0 + 0.01){for(let k=1;k<=maxBorrowed;k++){if(bestAtK[k]&&Number(bestAtK[k].rec.win_rate||0)>=maxWr - 0.005 - 1e-9){chosenK=k
+break
+}
+}
+}
+}
+emitProgress(85,"收敛最优助战阵容")
+if(chosenK===0&&built0.length){return{mode:"recommend_raid",recommendations:built0.map(b=>b.rec)
+}
+}
+const chosen=bestAtK[chosenK]||entryFull
+return{mode:"recommend_raid",recommendations:[chosen.rec]
+}
+}
+function mcCoop(...args){
+while(args.length<7)args.push(undefined)
+return runMonteCarlo.co(...args,coop.pause?{due:()=>!coop.due||coop.due(),wait:coop.pause}:null)
+}
+async function optimizeTeamBansCo(gd,team,battles,gauntlet,evalRuns,seed,skipSlots=null,speedFarm=false){if(!team.length||!battles.length)return
+const multiNonG=!gauntlet&&battles.length>1
+const tsize=team.length
+const basePrep=battles.map(b=>prepareBattle(gd,b))
+let baseSr=(await mcCoop(gd,team,battles,gauntlet,evalRuns,seed,{trackMonStats:false,captureReplays:false,basePrepared:basePrep
+}))
+let baseSc=computeTeamObjective(baseSr,tsize,multiNonG,speedFarm)
+for(let mi=0;mi<team.length;mi++){if(skipSlots&&skipSlots.has(mi))continue
+const sp=resolveSpecies(gd,team[mi].id)
+if(!sp)continue
+let maxLearnLv=1
+for(let bi=0;bi<basePrep.length;bi++){const pb=basePrep[bi]
+const lvI=!pb.spec.inZone&&pb.effectiveLevelCap>0?Math.min(team[mi].level,pb.effectiveLevelCap):team[mi].level
+if(lvI>maxLearnLv)maxLearnLv=lvI
+}
+const banCands=[]
+for(let i=sp.learnStatus.length - 1;i>=0;i--){if(sp.learnStatus[i].level<=maxLearnLv){banCands.push(sp.learnStatus[i].moveIdx)
+}
+}
+for(let i=0;i<banCands.length;i++){const bidx=banCands[i]
+if(team[mi].banMoves.includes(bidx))continue
+team[mi].banMoves.push(bidx)
+team[mi].banKeys.push(gd.moves[bidx].key)
+const minWrFloor=speedFarm&&baseSr.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9?SPEED_FARM_MIN_WIN_RATE:baseSr.win_rate
+const sr=(await mcCoop(gd,team,battles,gauntlet,evalRuns,seed,{trackMonStats:false,captureReplays:false,earlyStop:{minWinRate:minWrFloor,speedFarm},basePrepared:basePrep
+}))
+const aborted=sr.aborted
+const sc=aborted? -1e9:computeTeamObjective(sr,tsize,multiNonG,speedFarm)
+if(!aborted&&(sr.win_rate>=baseSr.win_rate + 0.015||(sr.win_rate>=minWrFloor - 1e-9&&sc>baseSc + 0.35))){baseSr=sr
+baseSc=sc
+}else{team[mi].banMoves.pop()
+team[mi].banKeys.pop()
+}
+}
+}
+}
+async function recommendRaidFromRequestCo(gd,req,opts=null){const emitProgress=makeSideProgressEmitter(opts)
+emitProgress(15,"筛选团体战候选池")
+const battle=parseBattleSpec(gd,req.battle)
+let allyShinyBonus=battle.allyShinyBonus
+if(req.ally_shiny_bonus!=null){allyShinyBonus=Number(req.ally_shiny_bonus)
+}
+if(allyShinyBonus>=0.0){battle.allyShinyBonus=allyShinyBonus
+}
+const botDexMax=req.bot_dex_max!=null?Math.trunc(Number(req.bot_dex_max)):721
+const fixedAllies=[]
+let fixedLegends=0
+let fixedMegas=0
+if(Array.isArray(req.fixed_allies)){for(const item of req.fixed_allies){if(fixedAllies.length>=4)break
+const fs=parseMonSpec(gd,item,100,false)
+const fsp=resolveSpecies(gd,fs.id)
+if(fsp){fs.isBot=true
+if(fsp.isLegendOrMythical())fixedLegends++
+if(fsp.isMega)fixedMegas++
+fixedAllies.push(fs)
+}
+}
+}
+const c=parseRecommendConstraints(req,2,false)
+c.maxLent= -1
+if(req.allow_shiny_pair==null&&!(req.constraints&&typeof req.constraints==="object"&&req.constraints.allow_shiny_pair!=null)){c.allowShinyPair=true
+}
+if(c.maxLegends<0&&!String(battle.id||"").startsWith("raid_fete15_")){c.maxLegends=Math.max(0,(gd.cfg.raidLegends??1) - fixedLegends)
+}else if(c.maxLegends>=0&&fixedLegends>0){c.maxLegends=Math.max(0,c.maxLegends - fixedLegends)
+}
+if(c.maxMegas>=0&&fixedMegas>0){c.maxMegas=Math.max(0,c.maxMegas - fixedMegas)
+}
+for(const fa of fixedAllies){c.excludedIds.add(fa.id)
+const fsp=resolveSpecies(gd,fa.id)
+if(fsp&&fsp.singleGroup>0){for(const sid of gd.allSpeciesIds){const osp=resolveSpecies(gd,sid)
+if(osp&&osp.singleGroup===fsp.singleGroup)c.excludedIds.add(sid)
+}
+}
+}
+c.teamSize=Math.min(2,Math.max(1,c.teamSize))
+const seedNum=Math.trunc(Number(req.seed??42))||0
+const seedU64=BigInt.asUintN(64,BigInt(seedNum))
+const finalRuns=readFinalRunsExact(req,250)
+const growth=parseGrowthOptions(req)
+const useGrowth=growth.allowLevelUp||growth.allowRankUp
+const anyAuraZone=(battle.inZone&&battle.elite===0)||battle.isMegaChapter
+const stageEliteCap=battleAllyEliteCap(battle)
+let bpool=buildRaidBotPool(gd,botDexMax)
+if(bpool.length<4)bpool=buildRaidBotPool(gd,151)
+const makeRepBotsForAllies=alliesList=>{const out=alliesList.slice(0,4)
+const brng=new Rng(seedU64^0x517cc1b727220a95n,1n)
+while(out.length<4){const bm=makeBlankMonSpec(bpool[brng.nextIndex(bpool.length)],98)
+bm.statMult=1.0
+bm.isBot=true
+out.push(bm)
+}
+return out
+}
+const repBots=makeRepBotsForAllies(fixedAllies)
+const defaultLevel=req.default_level!=null?Math.trunc(Number(req.default_level)):100
+const pool=[]
+if(Array.isArray(req.candidate_pool)){for(const item of req.candidate_pool){const m=parseMonSpec(gd,item,defaultLevel,true)
+const sp=resolveSpecies(gd,m.id)
+if(!sp)continue
+if(isCandidateExcluded(m,c))continue
+if(c.maxLegends===0&&sp.isLegendOrMythical())continue
+if(c.maxMegas===0&&sp.isMega)continue
+if(c.baseOnly){m.shiny=false
+m.rank=0
+m.statMult=1.0
+m.taste={active:false,hatedStat: -1,up:[0,0,0,0,0]}
+}else if(useGrowth){projectMonGrowthInplace(gd,m,growth,100,stageEliteCap,anyAuraZone)
+}
+pool.push(m)
+}
+}
+if(!pool.length)throw new Error("recommend_raid requires non-empty candidate_pool")
+let requestedTopK=3
+if(req.top_k!=null){requestedTopK=Math.max(1,Math.trunc(Number(req.top_k)))
+}else if(req.search&&typeof req.search==="object"&&req.search.top_k!=null){requestedTopK=Math.max(1,Math.trunc(Number(req.search.top_k)))
+}
+const uniquePool=[]
+const bestIdxByKey=new Map()
+const bestIdxById=new Map()
+for(const m of pool){const dk=makeCandidateDedupKey(m,c.baseOnly)
+let pos=bestIdxByKey.get(dk)
+if(pos===undefined){pos=uniquePool.length
+bestIdxByKey.set(dk,pos)
+uniquePool.push(m)
+}else if(calcCombatStatScore(gd,m,allyShinyBonus)>calcCombatStatScore(gd,uniquePool[pos],allyShinyBonus)){uniquePool[pos]=m
+}
+const prevIdPos=bestIdxById.get(m.id)
+if(prevIdPos===undefined||calcCombatStatScore(gd,uniquePool[pos],allyShinyBonus)>calcCombatStatScore(gd,uniquePool[prevIdPos],allyShinyBonus)){bestIdxById.set(m.id,pos)
+}
+}
+const basePrep=[prepareBattle(gd,battle)]
+const targetTs=Math.max(1,gd.cfg.teamSize)
+const cscores=computeCandidateScores(gd,basePrep,uniquePool,targetTs)
+if((gd.cfg.raidAura??1.0)>0.0){for(let i=0;i<uniquePool.length;i++){const um=uniquePool[i]
+if(!um.shiny&&um.rank>0){const slotAura=calcRaidAura(gd,[um],4)
+if(slotAura>1.0){cscores[i].analytical_score /=slotAura
+cscores[i].burst_score /=slotAura
+}
+}
+}
+}
+const byAnalytical=Array.from({length:uniquePool.length},(_,i)=>i)
+byAnalytical.sort((a,b)=>cscores[b].analytical_score - cscores[a].analytical_score)
+const requiredMons=[]
+const cands=[]
+const used=new Set()
+for(const rid of c.requiredIds){if(requiredMons.length>=c.teamSize)break
+const idx=bestIdxById.get(rid)
+if(idx!==undefined&&canAddToTeam(gd,requiredMons,uniquePool[idx],c)){const rm=uniquePool[idx]
+requiredMons.push(rm)
+const dk=makeCandidateDedupKey(rm,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(rm)
+}
+}
+}
+const deep=isDeepSearch(req)
+let speedFarm=Boolean(req.speed_farm)
+if(req.search&&typeof req.search==="object"&&req.search.speed_farm!=null){speedFarm=Boolean(req.search.speed_farm)
+}
+const candCap=deep?22:16
+const pairEvalRuns=deep?64:44
+if(speedFarm){const byBurst=Array.from({length:uniquePool.length},(_,i)=>i)
+byBurst.sort((a,b)=>cscores[b].burst_score - cscores[a].burst_score)
+const analyticalQuota=Math.min(candCap,Math.max(requiredMons.length,Math.trunc((candCap*60 + 99) / 100)))
+for(const ci of byAnalytical){if(cands.length>=analyticalQuota)break
+const cm=uniquePool[ci]
+const dk=makeCandidateDedupKey(cm,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(cm)
+}
+}
+for(const ci of byBurst){if(cands.length>=candCap)break
+const cm=uniquePool[ci]
+const dk=makeCandidateDedupKey(cm,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(cm)
+}
+}
+}
+for(const ci of byAnalytical){if(cands.length>=candCap)break
+const cm=uniquePool[ci]
+const dk=makeCandidateDedupKey(cm,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(cm)
+}
+}
+for(const m of uniquePool){if(cands.length>=candCap)break
+const dk=makeCandidateDedupKey(m,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(m)
+}
+}
+const rawFriendMode=String(req.friend_borrow_mode||"").toLowerCase()
+const friendBorrowMode=rawFriendMode==="max"?"max":rawFriendMode==="off"?"off":"smart"
+const rawFriendPool=!fixedAllies.length&&friendBorrowMode!=="off"&&Array.isArray(req.friend_pool)&&req.friend_pool.length?req.friend_pool:null
+const friendQuotaMap=req.friend_remaining_quota&&typeof req.friend_remaining_quota==="object"?req.friend_remaining_quota:{}
+let friendShortlist=[]
+if(rawFriendPool){const parsedFriends=[]
+for(const item of rawFriendPool){if(!item||typeof item!=="object")continue
+const fs=parseMonSpec(gd,item,defaultLevel,false)
+const fsp=resolveSpecies(gd,fs.id)
+if(!fsp||fsp.isLegendOrMythical())continue
+if(c.maxMegas===0&&fsp.isMega)continue
+fs.isBot=true
+fs._from=String(item.from||item.lent?.from||"")
+fs._friendName=String(item.friend_name||item.lent?.name||"")
+fs._isLent=true
+if(fs._from&&friendQuotaMap[fs._from]!=null&&Math.trunc(Number(friendQuotaMap[fs._from]))<=0)continue
+parsedFriends.push(fs)
+}
+if(parsedFriends.length){const fscores=computeCandidateScores(gd,basePrep,parsedFriends,targetTs)
+const fOrder=Array.from({length:parsedFriends.length},(_,i)=>i)
+if(speedFarm){fOrder.sort((a,b)=>0.55*fscores[b].analytical_score + 0.45*fscores[b].burst_score - (0.55*fscores[a].analytical_score + 0.45*fscores[a].burst_score))
+}else{fOrder.sort((a,b)=>fscores[b].analytical_score - fscores[a].analytical_score)
+}
+const seenFriendOfferKeys=new Set()
+const shortCap=deep?28:22
+for(const fi of fOrder){if(friendShortlist.length>=shortCap)break
+const fm=parsedFriends[fi]
+const offerUid=fm.sourceUid||fm.uid||`${fm._from}:${fm.id}:${fm.shiny?1:0}:${fm.rank}`
+if(seenFriendOfferKeys.has(offerUid))continue
+seenFriendOfferKeys.add(offerUid)
+friendShortlist.push(fm)
+}
+if(friendShortlist.some(fm=>resolveSpecies(gd,fm.id)?.isMega)){let nonMegaInCands=cands.filter(cm=>!resolveSpecies(gd,cm.id)?.isMega).length
+for(const ci of byAnalytical){if(nonMegaInCands>=6)break
+const cm=uniquePool[ci]
+if(resolveSpecies(gd,cm.id)?.isMega)continue
+const dk=makeCandidateDedupKey(cm,c.baseOnly)
+if(!used.has(dk)){used.add(dk)
+cands.push(cm)
+nonMegaInCands++
+}
+}
+}
+}
+}
+const selectCompatLentAllies=(mineTeam,maxLent)=>{if(maxLent<=0||!friendShortlist.length)return[]
+const picked=[]
+const combined=mineTeam.slice()
+const usedByFriend=Object.create(null)
+for(const fm of friendShortlist){if(picked.length>=maxLent)break
+const fid=fm._from||""
+if(fid){const cap=friendQuotaMap[fid]!=null?Math.max(0,Math.trunc(Number(friendQuotaMap[fid]))):3
+if((usedByFriend[fid]||0)>=cap)continue
+}
+if(!canAddToTeam(gd,combined,fm,c))continue
+picked.push(fm)
+combined.push(fm)
+if(fid)usedByFriend[fid]=(usedByFriend[fid]||0) + 1
+}
+return picked
+}
+const trimMineForAllies=async (rawMine,activeAllies)=>{if(!useGrowth)return rawMine
+const trimmed=rawMine.map(cloneMonSpec)
+const botTail=makeRepBotsForAllies(activeAllies).map(cloneMonSpec)
+const trimRuns=Math.max(pairEvalRuns,64)
+;(await trimSideModeGrowthCo(gd,trimmed,growth,async mSlice=>
+(await mcCoop(gd,[...mSlice,...botTail],[applyRaidAuraToBattle(battle,calcRaidAura(gd,mSlice,4))],false,trimRuns,seedNum + 77,{trackMonStats:false,captureReplays:false
+})),(cand,peak,stepUnits)=>cand.win_rate>=peak.win_rate - 0.005&&(!speedFarm||peak.win_rate<SPEED_FARM_MIN_WIN_RATE||cand.avg_rounds<=peak.avg_rounds + Math.max(0.15,0.12*stepUnits))
+))
+pruneUnlearnedBansForTeam(gd,trimmed)
+return trimmed
+}
+const buildRecEntry=(mineSlice,activeAllies,rankNum,captureRep,preTrimMine=null)=>{const simRes=simulateRaidSpecs(gd,mineSlice,battle,{botDexMax,runs:finalRuns,seed:seedNum,captureReplay:captureRep,fixedAllies:activeAllies,includeFixedAllyStats:friendShortlist.length>0
+})
+const mineArr=mineSlice.map((mm,mi)=>{const mj=monSpecToJson(mm)
+if(simRes.per_mon_stats?.[mi]?.damage_share!=null){mj.damage_share=simRes.per_mon_stats[mi].damage_share
+}
+return mj
+})
+const lentArr=friendShortlist.length
+?activeAllies.map((lm,fi)=>({...monSpecToJson(lm),is_lent:true,...(lm._from?{from:lm._from}:{}),...(lm._friendName?{friend_name:lm._friendName}:{}),ban:[],damage_share:simRes.fixed_ally_stats?.[fi]?.damage_share??0
+}))
+:[]
+return{mineSlice,preTrimMine:preTrimMine||mineSlice,lentSlice:activeAllies,rec:{rank:rankNum,win_rate:simRes.win_rate,avg_rounds:simRes.avg_rounds,team:lentArr.length?[...mineArr,...lentArr]:mineArr,...(friendShortlist.length?{mine_team:mineArr,lent_team:lentArr,borrowed_count:lentArr.length}:{}),sim:simRes
+}
+}
+}
+const solveRaidLineup=async (maxLent,topLimit)=>{const teamCands=[]
+let kthCutoff= -1e18
+const evalMineCand=async mineTeam=>{const chosenLent=maxLent>0?selectCompatLentAllies(mineTeam,maxLent):fixedAllies
+const activeRepBots=maxLent>0?makeRepBotsForAllies(chosenLent):repBots
+const auraBattle=applyRaidAuraToBattle(battle,calcRaidAura(gd,mineTeam,4))
+const full=mineTeam.slice()
+for(let k=0;k<4&&full.length<6&&k<activeRepBots.length;k++)full.push(activeRepBots[k])
+const earlyStop=
+kthCutoff> -1e17&&!useGrowth
+?{enableScoreCutoff:true,cutoffScore:kthCutoff,objectiveTeamSize:full.length,multiNonGauntlet:false,speedFarm
+}
+:null
+const sr=(await mcCoop(gd,full,[auraBattle],false,pairEvalRuns,seedNum + 55,{trackMonStats:false,captureReplays:false,earlyStop
+}))
+if(sr.aborted)return
+const baseSc=computeTeamObjective(sr,full.length,false,speedFarm)
+const sc=useGrowth?baseSc - 0.12*calcTeamGrowthUnits(gd,mineTeam,growth):baseSc
+teamCands.push({mine:mineTeam,lent:chosenLent,rep:activeRepBots,sc})
+if(topLimit===1&&!useGrowth&&sc>kthCutoff){kthCutoff=sc
+}
+}
+if(requiredMons.length>=c.teamSize){(await evalMineCand(requiredMons))
+}else if(c.teamSize===1){for(const m of cands){if(canAddToTeam(gd,[],m,c))(await evalMineCand([m]))
+}
+}else if(requiredMons.length===1){for(const m of cands){if(canAddToTeam(gd,requiredMons,m,c)){(await evalMineCand([requiredMons[0],m]))
+}
+}
+}else{for(let i=0;i<cands.length;i++){if(!canAddToTeam(gd,[],cands[i],c))continue
+const pairT=[cands[i]]
+for(let j=i + 1;j<cands.length;j++){if(!canAddToTeam(gd,pairT,cands[j],c))continue
+(await evalMineCand([cands[i],cands[j]]))
+}
+}
+if(!teamCands.length){for(const m of cands){if(canAddToTeam(gd,[],m,c))(await evalMineCand([m]))
+}
+}
+}
+teamCands.sort((a,b)=>b.sc - a.sc)
+const topN=Math.min(topLimit,teamCands.length)
+const built=[]
+for(let k=0;k<topN;k++){const activeRep=teamCands[k].rep
+const full6=teamCands[k].mine.map(cloneMonSpec)
+const mineCnt=full6.length
+const raidBotSlots=new Set()
+for(let bi=0;bi<4&&full6.length<6&&bi<activeRep.length;bi++){raidBotSlots.add(full6.length)
+full6.push(cloneMonSpec(activeRep[bi]))
+}
+const optBattle=applyRaidAuraToBattle(battle,calcRaidAura(gd,teamCands[k].mine,4))
+;(await optimizeTeamBansCo(gd,full6,[optBattle],false,60,seedNum + 77,raidBotSlots,speedFarm))
+const rawMineSlice=full6.slice(0,mineCnt)
+const preTrimMine=useGrowth?rawMineSlice.map(cloneMonSpec):null
+const mineSlice=useGrowth?(await trimMineForAllies(rawMineSlice,teamCands[k].lent)):rawMineSlice
+built.push(buildRecEntry(mineSlice,teamCands[k].lent,k + 1,k===0,preTrimMine))
+}
+return built
+}
+if(!friendShortlist.length){emitProgress(35,"评估团体战双人组合")
+const built=(await solveRaidLineup(0,requestedTopK))
+emitProgress(72,"优化禁招与收敛最低养成")
+return{mode:"recommend_raid",recommendations:built.map(b=>b.rec)
+}
+}
+const RAID_SMART_NO_BORROW_WIN_RATE=0.98
+if(friendBorrowMode==="max"){emitProgress(35,"联合评估自有与好友助战组合")
+const builtMax=(await solveRaidLineup(4,requestedTopK))
+const built0=(await solveRaidLineup(0,1))
+emitProgress(72,"优化禁招与收敛最低养成")
+if(built0.length&&builtMax.length&&computeTeamObjective(built0[0].rec.sim,6,false,speedFarm)>computeTeamObjective(builtMax[0].rec.sim,6,false,speedFarm) + 0.05){return{mode:"recommend_raid",recommendations:built0.map(b=>b.rec)}
+}
+return{mode:"recommend_raid",recommendations:builtMax.map(b=>b.rec)
+}
+}
+emitProgress(30,"评估纯自有出战胜率")
+const built0=(await solveRaidLineup(0,requestedTopK))
+const entry0=built0[0]||null
+if(!speedFarm&&entry0&&entry0.rec.win_rate>=RAID_SMART_NO_BORROW_WIN_RATE - 1e-9){emitProgress(85,"纯自有胜率已达标，省下当日好友额度")
+return{mode:"recommend_raid",recommendations:built0.map(b=>b.rec)
+}
+}
+emitProgress(52,"按需寻优最少好友助战")
+const builtFull=(await solveRaidLineup(4,1))
+const entryFull=builtFull[0]||null
+if(!entryFull||!entryFull.lentSlice.length){return{mode:"recommend_raid",recommendations:built0.map(b=>b.rec)
+}
+}
+const maxBorrowed=entryFull.lentSlice.length
+const bestAtK=new Array(maxBorrowed + 1).fill(null)
+bestAtK[0]=entry0
+bestAtK[maxBorrowed]=entryFull
+const isBetterRaidSim=(candEntry,refEntry)=>{if(!refEntry)return true
+if(!candEntry)return false
+return computeTeamObjective(candEntry.rec.sim,6,false,speedFarm)>computeTeamObjective(refEntry.rec.sim,6,false,speedFarm)
+}
+for(let k=1;k<maxBorrowed;k++){const subLent=entryFull.lentSlice.slice(0,k)
+const mineForK=useGrowth?(await trimMineForAllies(entryFull.preTrimMine,subLent)):entryFull.mineSlice
+let bestK=buildRecEntry(mineForK,subLent,1,true,entryFull.preTrimMine)
+if(entry0){const compatFrom0=selectCompatLentAllies(entry0.preTrimMine,k)
+if(compatFrom0.length===k){const altMineForK=useGrowth?(await trimMineForAllies(entry0.preTrimMine,compatFrom0)):entry0.mineSlice
 const altK=buildRecEntry(altMineForK,compatFrom0,1,true,entry0.preTrimMine)
 if(isBetterRaidSim(altK,bestK))bestK=altK
 }
@@ -12334,7 +13084,7 @@ if(coop.pause)await coop.pause()
 }
 async function ugSpecsCo(gd,team,params,fullOutput=true){
 const runs=Math.trunc(Number(params?.runs)||0)
-if(fullOutput!==false||runs<=8){
+if(fullOutput!==false||runs<=4){
 await coopPause()
 return simulateUndergroundSpecs(gd,team,params,fullOutput)
 }
@@ -12343,7 +13093,7 @@ let acc=params.prevRawAcc||null
 let done=0
 let out=null
 while(done<runs){
-const n=Math.min(8,runs - done)
+const n=Math.min(4,runs - done)
 const last=done + n>=runs
 await coopPause()
 out=simulateUndergroundSpecs(gd,team,{...params,runs:n,runOffset:offset + done,returnRawAcc:last?params.returnRawAcc:true,prevRawAcc:acc},false)
@@ -13099,7 +13849,7 @@ const fn=SIDE_MODE_HANDLERS[mode]
 if(fn)return fn(gd,req,opts)
 throw new Error(`Unknown engine mode: ${mode}`)
 }
-return{COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,clearUgCaches,twReqCo,recommendTowerFromRequestCo,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
+return{COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,recommendRaidFromRequestCo,clearUgCaches,twReqCo,recommendTowerFromRequestCo,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
 })()
 __mods["team_rec_core"]=(()=>{const{TYPE_NAMES,canUnequipMegaMon,getUnequippedBaseId}=__mods.data_loader
 const{simulateFromRequest}=__mods.battle_sim
@@ -14570,6 +15320,61 @@ const showAlert=rawBattles.length>0&&(comparison.showAlert||hasUnbanDamaging)
 return{...comparison,reason:comparison.showAlert?comparison.reason:hasUnbanDamaging?"unban_damaging":comparison.reason,showAlert,hasUnbanDamaging,hasDiff:diff.items.length>0,items:showAlert?items:[],diffItems:diff.items
 }
 }
+async function evaluateBanOptimizationAlertCo(gameData,rawBattles,gauntlet,recommendedTeam,liveBansByUid={},moveNamesZh={},options={}){
+const simPaused=(gd,req)=>simulateFromRequest.co(gd,req,options.pause||null)
+const team=Array.isArray(recommendedTeam)?recommendedTeam:[]
+if(!team.length||!Array.isArray(rawBattles)||!rawBattles.length){return{showAlert:false,hasDiff:false,reason:"empty",metricKind:"win_rate",metricLabel:"胜率",liveText:"",optText:"",deltaText:"",liveWinRate:null,optWinRate:null,deltaWinRate:0,liveVal:null,optVal:null,deltaVal:0,items:[],diffItems:[]
+}
+}
+const diff=diffTeamStatusBans(gameData,team,liveBansByUid,moveNamesZh,rawBattles)
+if(!diff.items.length){return{showAlert:false,hasDiff:false,reason:"already_optimal",metricKind:"win_rate",metricLabel:"胜率",liveText:"",optText:"",deltaText:"",liveWinRate:null,optWinRate:null,deltaWinRate:0,liveVal:null,optVal:null,deltaVal:0,items:[],diffItems:[]
+}
+}
+const hasOptSim=Boolean(options.optSim&&typeof options.optSim==="object"&&Number(options.optSim.runs)>0)
+const runs=hasOptSim?Math.max(1,Math.trunc(Number(options.optSim.runs))):Math.max(40,Math.trunc(Number(options.runs)||120))
+const seed=hasOptSim?Math.trunc(Number(options.optSim.seed??options.seed??42)):Math.trunc(Number(options.seed)||42)
+const liveSim=(await simPaused(gameData,{mode:"simulate",team:diff.liveTeamSpecs,battles:rawBattles,gauntlet:Boolean(gauntlet),runs,seed,capture_replay:false,track_mon_stats:false
+}))
+const optSim=hasOptSim
+?options.optSim
+:(await simPaused(gameData,{mode:"simulate",team:diff.optTeamSpecs,battles:rawBattles,gauntlet:Boolean(gauntlet),runs,seed,capture_replay:false,track_mon_stats:false
+}))
+const compareOptions={minGain:options.minGain,speedFarm:Boolean(options.speedFarm),teamSize:team.length||6,multiNonGauntlet:!gauntlet&&rawBattles.length>1
+}
+let comparison=compareWinOrSpeedBanGain(liveSim,optSim,compareOptions)
+let items=[]
+if(comparison.showAlert){const statusDiffUids=new Set(diff.items.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){const optWinRate=Number(optSim.win_rate||0)
+const optStallRate=Number(optSim.stall_rate||0)
+const optRounds=Number(optSim.avg_rounds||0)
+let currentSpecs=diff.optTeamSpecs.map(spec=>({...spec,ban:[...(spec.ban||[])]}))
+let currentSim=optSim
+for(let i=0;i<currentSpecs.length;i++){const physicalUid=String(currentSpecs[i].source_uid||String(currentSpecs[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialSpecs=currentSpecs.slice()
+trialSpecs[i]={...currentSpecs[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=(await simPaused(gameData,{mode:"simulate",team:trialSpecs,battles:rawBattles,gauntlet:Boolean(gauntlet),runs,seed,capture_replay:false,track_mon_stats:false
+}))
+const canDropBanChange=!compareWinOrSpeedBanGain(trialSim,optSim,compareOptions).showAlert&&Number(trialSim.win_rate||0)>=optWinRate - 0.005 - 1e-9&&Number(trialSim.stall_rate||0)<=optStallRate + 1e-9&&(!compareOptions.speedFarm||optWinRate<SPEED_FARM_MIN_WIN_RATE - 1e-9||Number(trialSim.avg_rounds||0)<=optRounds + 0.35)&&compareWinOrSpeedBanGain(liveSim,trialSim,compareOptions).showAlert
+if(canDropBanChange){currentSpecs=trialSpecs
+currentSim=trialSim
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+}
+}
+items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
+}
+const hasUnbanDamaging=diff.items.some(item=>item.toUnbanDamaging?.length>0)
+if(!comparison.showAlert&&hasUnbanDamaging){items=filterUnbanDamagingOnlyItems(diff.items)
+}
+const showAlert=rawBattles.length>0&&(comparison.showAlert||hasUnbanDamaging)
+return{...comparison,reason:comparison.showAlert?comparison.reason:hasUnbanDamaging?"unban_damaging":comparison.reason,showAlert,hasUnbanDamaging,hasDiff:diff.items.length>0,items:showAlert?items:[],diffItems:diff.items
+}
+}
+evaluateBanOptimizationAlert.co=evaluateBanOptimizationAlertCo
 function evaluateSideModeBanOptimizationAlert(gameData,recommendReq,recResult,liveBansByUid={},moveNamesZh={},options={}){const reqMode=String(recommendReq?.mode||"")
 const buildSilentResult=(reason,metricKind="none",metricLabel="")=>({showAlert:false,hasDiff:false,reason,metricKind,metricLabel,liveText:"",optText:"",deltaText:"",liveWinRate:null,optWinRate:null,deltaWinRate:0,liveVal:null,optVal:null,deltaVal:0,items:[],diffItems:[]
 })
@@ -15454,7 +16259,7 @@ return best
 // 场次多的模拟拆成每段 8 场接着算（结果和一次算完相同），中间让游戏先动
 async function ugReqCo(gd,req,...rest){
 const runs=Math.trunc(Number(req?.runs)||0)
-if(!req||!req.skip_replay||runs<=8){
+if(!req||!req.skip_replay||runs<=4){
 await coopPause()
 return simulateUndergroundFromRequest(gd,req,...rest)
 }
@@ -15463,7 +16268,7 @@ let acc=req.prev_raw_acc||null
 let done=0
 let out=null
 while(done<runs){
-const n=Math.min(8,runs - done)
+const n=Math.min(4,runs - done)
 const last=done + n>=runs
 await coopPause()
 out=simulateUndergroundFromRequest(gd,{...req,runs:n,run_offset:offset + done,return_raw_acc:last?req.return_raw_acc:true,prev_raw_acc:acc},...rest)
@@ -16988,8 +17793,20 @@ ch.port2.postMessage(0)
 }
 // 只用游戏每一帧剩下的空闲时间来算：游戏忙时少算一点，空闲时多算一点
 let sliceEnd=0
+// 玩家正在点击或滚动时，后台计算先停一下
+let lastInputAt=0
+for(const type of["pointerdown","keydown","wheel","touchstart"])targetWindow.addEventListener?.(type,()=>{
+lastInputAt=performance.now()
+},{passive:true,capture:true})
 function waitForIdle(){
 return new Promise(resolve=>{
+if(performance.now() - lastInputAt<1200){
+targetWindow.setTimeout(()=>{
+sliceEnd=0
+waitForIdle().then(resolve)
+},400)
+return
+}
 if(documentRef0?.hidden){
 targetWindow.setTimeout(()=>{
 sliceEnd=0
@@ -17000,7 +17817,7 @@ return
 const ric=targetWindow.requestIdleCallback
 if(typeof ric==="function"){
 ric.call(targetWindow,deadline=>{
-sliceEnd=performance.now() + (deadline.didTimeout?4:Math.min(40,Math.max(4,deadline.timeRemaining() - 1)))
+sliceEnd=performance.now() + (deadline.didTimeout?4:Math.min(12,Math.max(3,deadline.timeRemaining() - 2)))
 resolve()
 },{timeout:120})
 return
@@ -17039,7 +17856,7 @@ raf.call(targetWindow,()=>{
 const now=performance.now()
 if(lastFrameAt&&now - lastFrameAt<200){
 frameAvg=frameAvg*0.8 + (now - lastFrameAt)*0.2
-frameSlice=frameAvg>36?Math.max(12,frameSlice - 1):Math.min(27,frameSlice + 0.5)
+frameSlice=frameAvg>35?Math.max(5,frameSlice - 2):Math.min(24,frameSlice + 0.4)
 }
 lastFrameAt=now
 go()
@@ -17068,7 +17885,12 @@ return false
 }
 function makeLocalEvaluator(gameData,job){
 const contexts=new Map()
+const pause={due:()=>performance.now()>=sliceEnd,wait:async()=>{
+await pauseIfBusy(job)
+if(job.cancelled)throw job.cancelled
+}}
 return async spec=>{
+if(spec.mc)return sharedMods.battle_sim.runMonteCarlo.co(gameData,...spec.mc.slice(1),pause)
 let prepared=contexts.get(spec.ctx.id)
 if(!prepared)contexts.set(spec.ctx.id,prepared=sharedMods.teambuilder.prepareEvalContext(gameData,spec.ctx))
 const best=spec.known.slice().sort((a,b)=>b - a)
@@ -17079,7 +17901,7 @@ if(job.cancelled)throw job.cancelled
 const extra=spec.extra?spec.extra[i]:0
 let base=spec.cutoff
 if(spec.keep&&best.length>=spec.keep&&best[spec.keep - 1]>base)base=best[spec.keep - 1]
-const r=sharedMods.teambuilder.runEvalJob(gameData,spec.ctx,prepared,spec.teams[i],spec.off,spec.runs,base> -1e17?base + extra: -1e18,spec.stats)
+const r=await sharedMods.teambuilder.runEvalJobCo(gameData,spec.ctx,prepared,spec.teams[i],spec.off,spec.runs,base> -1e17?base + extra: -1e18,spec.stats,pause)
 out.push(r)
 if(spec.keep&&!r.aborted){
 best.push(spec.objective(r) - extra)
@@ -17194,6 +18016,7 @@ turnDone=done
 })
 await before
 if(job.cancelled)throw job.cancelled
+sharedMods.side_modes.coop.due=()=>performance.now()>=sliceEnd
 sharedMods.side_modes.coop.pause=async()=>{
 await pauseIfBusy(job)
 if(job.cancelled)throw job.cancelled
@@ -17201,6 +18024,10 @@ if(job.cancelled)throw job.cancelled
 }
 const gameData=ensureMainGameData()
 const evaluateLocal=makeLocalEvaluator(gameData,job)
+const jobPause={due:()=>performance.now()>=sliceEnd,wait:async()=>{
+await pauseIfBusy(job)
+if(job.cancelled)throw job.cancelled
+}}
 const startTimeMs=typeof performance!=="undefined"&&performance.now?performance.now():Date.now()
 if(payload.action==="evaluate_ug_start"){const ugAdvice=await sharedMods.team_rec_core.evaluateUndergroundStartFloorsCo(gameData,payload.ugEvalReq)
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - startTimeMs
@@ -17217,8 +18044,8 @@ return
 if(payload.action==="evaluate_bans"){const banAlert=payload.sideModeReq
 ?await sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gameData,payload.sideModeReq,payload.recResult||null,payload.liveBansByUid||{},payload.moveNamesZh||{},{...(payload.compareRuns!=null?{runs:payload.compareRuns}:{}),seed:payload.seed||42
 })
-:sharedMods.team_rec_core.evaluateBanOptimizationAlert(gameData,payload.battles||[],Boolean(payload.gauntlet),payload.recTeam||[],payload.liveBansByUid||{},payload.moveNamesZh||{},{runs:payload.optSim?.runs||payload.compareRuns||120,seed:payload.seed||42,speedFarm:Boolean(payload.speedFarm),optSim:payload.optSim||null
-})
+:await sharedMods.team_rec_core.evaluateBanOptimizationAlert.co(gameData,payload.battles||[],Boolean(payload.gauntlet),payload.recTeam||[],payload.liveBansByUid||{},payload.moveNamesZh||{},{runs:payload.optSim?.runs||payload.compareRuns||120,seed:payload.seed||42,speedFarm:Boolean(payload.speedFarm),optSim:payload.optSim||null
+,pause:jobPause})
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - startTimeMs
 resolve({ok:true,action:"evaluate_bans",banAlert,elapsedMs})
 return
@@ -17232,12 +18059,12 @@ if(requestMode==="recommend"){onProgress?.({pct:5,label:"搜索候选阵容"})
 const result=await sharedMods.teambuilder.recommendFromRequestAsync(gameData,recommendRequest,{onProgress},evaluateLocal)
 const topRecommendation=result?.recommendations?.[0]||null
 const boxWinRate=topRecommendation?Number(topRecommendation.win_rate)||0:0
-const needsGlobalFallback=Boolean(boxWinRate<lowWinThreshold&&globalRecommendRequest?.candidate_pool?.length)
+const needsGlobalFallback=false
 let banAlert={showAlert:false,hasDiff:false,reason:"no_win",liveWinRate:null,optWinRate:null,deltaWinRate:0,items:[],diffItems:[]
 }
 if(boxWinRate>0&&topRecommendation?.team?.length){onProgress?.({pct:needsGlobalFallback?94:97,label:"校验变化技收益"})
-banAlert=sharedMods.team_rec_core.evaluateBanOptimizationAlert(gameData,recommendRequest.battles||[],Boolean(recommendRequest.gauntlet),topRecommendation.team,payload.liveBansByUid||{},payload.moveNamesZh||{},{runs:topRecommendation.sim?.runs||recommendRequest.search?.final_runs||payload.compareRuns||120,seed:recommendRequest.search?.seed||42,speedFarm:Boolean(recommendRequest?.speed_farm),optSim:topRecommendation.sim||null
-})
+banAlert=await sharedMods.team_rec_core.evaluateBanOptimizationAlert.co(gameData,recommendRequest.battles||[],Boolean(recommendRequest.gauntlet),topRecommendation.team,payload.liveBansByUid||{},payload.moveNamesZh||{},{runs:topRecommendation.sim?.runs||recommendRequest.search?.final_runs||payload.compareRuns||120,seed:recommendRequest.search?.seed||42,speedFarm:Boolean(recommendRequest?.speed_farm),optSim:topRecommendation.sim||null
+,pause:jobPause})
 }
 let globalResult=null
 if(needsGlobalFallback){onProgress?.({pct:95,label:"当前胜率偏低，正在计算全局参考阵容"})
@@ -17253,9 +18080,9 @@ return
 }
 onProgress?.({pct:12,label:"构建模式模拟参数"})
 onProgress?.({pct:35,label:"正在搜索推荐阵容"})
-const result=requestMode==="recommend_underground"?await sharedMods.side_modes.recommendUndergroundFromRequestCo(gameData,recommendRequest,{onProgress}):requestMode==="recommend_tower"?await sharedMods.side_modes.recommendTowerFromRequestCo(gameData,recommendRequest,{onProgress}):sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
+const result=requestMode==="recommend_underground"?await sharedMods.side_modes.recommendUndergroundFromRequestCo(gameData,recommendRequest,{onProgress}):requestMode==="recommend_raid"?await sharedMods.side_modes.recommendRaidFromRequestCo(gameData,recommendRequest,{onProgress}):requestMode==="recommend_tower"?await sharedMods.side_modes.recommendTowerFromRequestCo(gameData,recommendRequest,{onProgress}):sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
 const topRaidWinRate=requestMode==="recommend_raid"?Number(result?.recommendations?.[0]?.win_rate)||0:1
-const needsGlobalFallback=Boolean(requestMode==="recommend_raid"&&topRaidWinRate<lowWinThreshold&&globalRecommendRequest?.candidate_pool?.length)
+const needsGlobalFallback=false
 onProgress?.({pct:needsGlobalFallback?93:94,label:"校验变化技收益"})
 const banAlert=await sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gameData,recommendRequest,result,payload.liveBansByUid||{},payload.moveNamesZh||{},{seed:recommendRequest.seed||42})
 if(requestMode==="recommend_underground"){onProgress?.({pct:97,label:"评估最优起始层与预计耗时"})
