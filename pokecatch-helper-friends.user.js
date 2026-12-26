@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.2
+// @version      2.36.3.3
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -375,7 +375,7 @@ const FRIEND_LOOT_BONUS=[0.03,0.06,0.1,0.15]
 const FRIEND_LEND_MAX_PER_FRIEND=3
 const PARIS_DAY_FMT=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Paris",year:"numeric",month:"2-digit",day:"2-digit"
 })
-const FRIEND_RPC_RE= /\/rest\/v1\/rpc\/(cloud_load|cloud_sync|friends_list|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open)(?:\?|$)/
+const FRIEND_RPC_RE= /\/rest\/v1\/rpc\/(cloud_load|cloud_sync(?:_p)?|friends_list|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open)(?:\?|$)/
 function parisDayKeyAt(nowMs=Date.now()){return PARIS_DAY_FMT.format(Number.isFinite(nowMs)?nowMs:Date.now())
 }
 function getActiveFriendLendUsed(saveState,nowMs=Date.now()){const fl=saveState?.fl
@@ -426,7 +426,7 @@ res
 .json()
 .then(payload=>{let nextList=null
 if(rpcName==="cloud_load"){if(Array.isArray(payload?.friends))nextList=payload.friends
-}else if(rpcName==="cloud_sync"){if(Array.isArray(payload?.flist))nextList=payload.flist
+}else if(rpcName==="cloud_sync"||rpcName==="cloud_sync_p"){if(Array.isArray(payload?.flist))nextList=payload.flist
 }else if(rpcName==="friends_list"||rpcName==="friend_respond"||rpcName==="friend_remove"){if(Array.isArray(payload))nextList=payload
 }else if(rpcName==="friend_request"||rpcName==="friend_gift"||rpcName==="friend_gift_open"){if(Array.isArray(payload?.list))nextList=payload.list
 }
@@ -17211,6 +17211,16 @@ if(!wrap)return
 wrap.hidden=!LEND_MODES.has(spec?.mode)
 const box=wrap.querySelector("[data-tr-lent]")
 if(box)box.checked=allowFriendLent
+syncLentCount(wrap)
+}
+// 直接写出读到了几只能借的，没读到也说清楚
+function syncLentCount(wrap){
+const el=wrap?.querySelector?.("[data-lent-count]")
+if(!el)return
+const n=readLiveFriendOffers().length
+const known=n>0||Array.isArray(helperShared?.getObservedFriendsList?.(targetWindow))
+const text=known?`（可借 ${n}）`:"（还没读到，打开一次好友页面）"
+if(el.textContent!==text)el.textContent=text
 }
 
 function bindGrowthHandlers(kind,panel){
@@ -17672,7 +17682,7 @@ panel.innerHTML=`
                             <button type="button" class="pkc-tr-strat-opt" data-ugp-strat="max_depth" aria-pressed="false" title="集中最强战力冲击单槽极限深层">极限冲层</button>
                         </div>
                         <button type="button" class="pkc-tr-btn" id="pkc-ugp-depth" aria-pressed="false" hidden>当前搜索模式：标准搜索</button>
-                        <label class="pkc-tr-chk" id="pkc-ugp-friend-wrap" hidden><input type="checkbox" id="pkc-ugp-friend">纳入好友可借宝可梦（含 +3%–+15% 战利品加成）</label>
+                        <label class="pkc-tr-chk" id="pkc-ugp-friend-wrap" hidden><input type="checkbox" id="pkc-ugp-friend">纳入好友可借宝可梦<span data-lent-count></span>（含 +3%–+15% 战利品加成）</label>
                         <button type="button" class="pkc-tr-btn is-primary" id="pkc-ugp-run" hidden>▶ 开始统筹规划</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-ugp-fold" aria-expanded="false">展开</button>
                     </div>
@@ -17960,6 +17970,7 @@ if(depthBtn){depthBtn.hidden=ugPlanCollapsed
 syncDepthBtn(depthBtn,ugPlanDepth)
 }
 if(friendWrap&&friendChk){friendWrap.hidden=ugPlanCollapsed
+syncLentCount(friendWrap)
 friendChk.disabled=!sinnohDone
 friendChk.checked=sinnohDone&&ugPlanIncludeFriends
 friendWrap.title=sinnohDone?"每支队伍最多借用 1 只好友宝可梦":"通关神奥联盟后才能借用好友宝可梦"
@@ -18631,7 +18642,7 @@ panel.innerHTML=`
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索" hidden>当前搜索模式：标准搜索</button>
                         ${buildStrategyControlHtml("pkc-tr-story","hidden")}
                         ${buildGrowthControlsHtml("pkc-tr-story","hidden")}
-                        <label class="pkc-tr-chk" data-tr-lent-wrap hidden title="把好友借出的宝可梦算进推荐和胜率（每队最多 1 只）。按现在能借到的算，周二当天可能有变化"><input type="checkbox" data-tr-lent>允许借用好友</label>
+                        <label class="pkc-tr-chk" data-tr-lent-wrap hidden title="把好友借出的宝可梦算进推荐和胜率（每队最多 1 只）。按现在能借到的算，周二当天可能有变化"><input type="checkbox" data-tr-lent>允许借用好友<span data-lent-count></span></label>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-run" hidden>重新配队</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-fold" aria-expanded="false">展开</button>
                     </div>
@@ -18734,7 +18745,7 @@ panel.innerHTML=`
                         ${buildRaidBorrowControlHtml("pkc-tr-evt","hidden")}
                         ${buildStrategyControlHtml("pkc-tr-evt")}
                         ${buildGrowthControlsHtml("pkc-tr-evt")}
-                        <label class="pkc-tr-chk" data-tr-lent-wrap title="把好友借出的宝可梦算进推荐和胜率（传说区域、传说精英、精英联盟、周二超级团体战、地下，每队最多 1 只）。异色团体战请用「好友助战」按钮"><input type="checkbox" data-tr-lent>允许借用好友</label>
+                        <label class="pkc-tr-chk" data-tr-lent-wrap title="把好友借出的宝可梦算进推荐和胜率（传说区域、传说精英、精英联盟、周二超级团体战、地下，每队最多 1 只）。异色团体战请用「好友助战」按钮"><input type="checkbox" data-tr-lent>允许借用好友<span data-lent-count></span></label>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-evt-run">重新配队</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-evt-fold">收起</button>
                     </div>
