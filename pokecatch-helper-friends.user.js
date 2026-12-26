@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.34.1.10
+// @version      2.34.1.11
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -10778,7 +10778,9 @@ while(!step.done){
 let got=null
 try{
 got=await evaluateJobs(step.value)
-}catch{}
+}catch(err){
+if(err?.name==="AbortError")throw err
+}
 step=gen.next(got)
 }
 return step.value
@@ -17938,6 +17940,361 @@ simulate_world_boss:simulateWorldBossFromRequest,
 recommend_world_boss:recommendWorldBossFromRequest
 }
 
+// ---- 分段计算：后台线程不可用时在页面里小段小段地算，算一会儿就让游戏先动 ----
+const coop={pause:null}
+async function coopPause(){
+if(coop.pause)await coop.pause()
+}
+async function ugSpecsCo(...args){
+await coopPause()
+return simulateUndergroundSpecs(...args)
+}
+async function recommendUndergroundFromRequestCo(gd,req,opts=null){
+const emitProgress=makeSideProgressEmitter(opts)
+emitProgress(15,"筛选地下探险候选池")
+const cfg=gd.cfg
+const{themeTids,themeArr}=parseUgThemeTypes(req.theme_types)
+
+const startFloor=Math.max(1,req.start_floor!=null?Math.trunc(Number(req.start_floor)):1)
+const maxFloor=Math.min(cfg.ugFloors,Math.max(startFloor,req.max_floor!=null?Math.trunc(Number(req.max_floor)):cfg.ugFloors))
+const maxDex=req.max_dex!=null?Math.trunc(Number(req.max_dex)):721
+const isNight=Boolean(req.is_night)
+const arceusOut=req.arceus_unlocked!=null?Boolean(req.arceus_unlocked):true
+const allyShinyBonus=req.ally_shiny_bonus!=null?Number(req.ally_shiny_bonus): -1.0
+const seed=Math.trunc(Number(req.seed??42))
+const deep=isDeepSearch(req)
+const optimizeBans=req.optimize_bans!=null?Boolean(req.optimize_bans):true
+const finalRuns=readFinalRuns(req,deep?100:45)
+const growth=parseGrowthOptions(req)
+const useGrowth=growth.allowLevelUp||growth.allowRankUp
+
+const c=parseRecommendConstraints(req,3,false)
+if(req.allow_shiny_pair==null&&!(req.constraints&&typeof req.constraints==="object"&&req.constraints.allow_shiny_pair!=null)){
+c.allowShinyPair=true
+}
+c.teamSize=Math.min(3,Math.max(1,c.teamSize))
+const defaultLevel=req.default_level!=null?Math.trunc(Number(req.default_level)):100
+const clean=dedupSideModePool(gd,req,c,allyShinyBonus,defaultLevel,growth)
+if(!clean.length)throw new Error("recommend_underground requires non-empty candidate_pool")
+
+const simPools=buildUndergroundEnemyPools(gd,themeTids,maxDex)
+const wmults=new Float64Array(18)
+wmults.fill(1.0)
+if(isNight){
+for(let i=0;i<18;i++)wmults[i]=cfg.nightDamage[i]
+}
+
+const repFoes=buildUgAnalyticalRepFoes(gd,themeTids,maxDex,startFloor)
+const scores=scoreUgCandidates(gd,clean,repFoes,wmults,allyShinyBonus)
+scores.sort((a,b)=>b.val - a.val)
+
+const shortlistCap=deep?26:18
+const screenRuns=deep?10:8
+const optRuns=deep?28:16
+const swapPasses=deep?2:1
+let team=[]
+const shortlist=[]
+const inShortlist=new Set()
+const bestIdxById=new Map()
+for(let i=0;i<clean.length;i++){
+const id=clean[i].id
+if(!bestIdxById.has(id)||calcCombatStatScore(gd,clean[i],allyShinyBonus)>calcCombatStatScore(gd,clean[bestIdxById.get(id)],allyShinyBonus)){
+bestIdxById.set(id,i)
+}
+}
+for(const rid of c.requiredIds){
+if(team.length>=c.teamSize)break
+const ci=bestIdxById.get(rid)
+if(ci!==undefined&&canAddToTeam(gd,team,clean[ci],c)){
+team.push(cloneMonSpec(clean[ci]))
+if(!inShortlist.has(ci)){
+inShortlist.add(ci)
+shortlist.push(ci)
+}
+}
+}
+const fixedPrefix=team.length
+
+for(let i=0;i<scores.length;i++){
+const ci=scores[i].idx
+if(shortlist.length<shortlistCap&&!inShortlist.has(ci)){
+inShortlist.add(ci)
+shortlist.push(ci)
+}
+if(team.length<c.teamSize&&canAddToTeam(gd,team,clean[ci],c)){
+team.push(cloneMonSpec(clean[ci]))
+}
+}
+if(!team.length)throw new Error("No legal Underground team could be formed")
+
+const evalUgMetrics=async(t,rcnt,seedOff=29)=>
+(await ugSpecsCo(
+gd,
+t,
+{
+themeTids,
+startFloor,
+maxFloor,
+maxDex,
+isNight,
+arceusOut,
+allyShinyBonus,
+runs:rcnt,
+seed:seed + seedOff,
+wildPool:simPools.wildPool,
+guardPool:simPools.guardPool
+},
+false
+))
+
+const scoreUgMetrics=(t,sr)=>{
+const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
+const base=0.65*guarFl + 0.45*sr.avg_floor + 0.1*sr.p50_floor
+return useGrowth?base - 0.08*calcTeamGrowthUnits(gd,t,growth):base
+}
+
+const evalUgFast=async(t,rcnt,seedOff=29)=>{
+const sr=(await evalUgMetrics(t,rcnt,seedOff))
+return{sc:scoreUgMetrics(t,sr),sr}
+}
+
+emitProgress(30,"地下探险单人替换搜索")
+let curEval=(await evalUgFast(team,optRuns,29))
+let curSc=curEval.sc
+let curConfirmed=deep?0.5*(curSc + (await evalUgFast(team,optRuns,131)).sc):curSc
+let curScreen=(await evalUgFast(team,screenRuns,29)).sc
+
+for(let pass=0;pass<swapPasses;pass++){
+let passImproved=false
+for(let slot=fixedPrefix;slot<team.length;slot++){
+for(const ci of shortlist){
+const cand=clean[ci]
+if(isSamePoolCand(cand,team[slot]))continue
+if(!canAddToTeam(gd,team,cand,c,slot))continue
+const trial=team.map(cloneMonSpec)
+trial[slot]=cloneMonSpec(cand)
+const sc0=(await evalUgFast(trial,screenRuns,29)).sc
+if(sc0<curScreen - 3.0)continue
+const ev=(await evalUgFast(trial,optRuns,29))
+if(ev.sc>curSc + 0.8){
+if(deep){
+const confSc=(await evalUgFast(trial,optRuns,131)).sc
+const combined=0.5*(ev.sc + confSc)
+if(combined<=curConfirmed + 0.8)continue
+curConfirmed=combined
+}else{
+curConfirmed=ev.sc
+}
+curSc=ev.sc
+curScreen=sc0
+team=trial
+passImproved=true
+}
+}
+}
+if(!passImproved)break
+}
+
+if(deep&&team.length>=fixedPrefix + 2){
+emitProgress(55,"地下探险双人组合替换")
+const extCands=[]
+for(const ci of shortlist){
+const cm=clean[ci]
+let inTeam=false
+for(const tm of team){
+if(isSamePoolCand(cm,tm)){
+inTeam=true
+break
+}
+}
+if(!inTeam){
+extCands.push(ci)
+if(extCands.length>=12)break
+}
+}
+const baseScreen=(await evalUgFast(team,screenRuns,29)).sc
+let bestPairConf=curConfirmed + 0.8
+let bestPairSc=curSc
+let bestPairTeam=null
+for(let s1=fixedPrefix;s1<team.length;s1++){
+for(let s2=s1 + 1;s2<team.length;s2++){
+const baseRem=[]
+for(let idx=0;idx<team.length;idx++){
+if(idx!==s1&&idx!==s2)baseRem.push(team[idx])
+}
+for(let i=0;i<extCands.length;i++){
+const ca=clean[extCands[i]]
+if(!canAddToTeam(gd,baseRem,ca,c))continue
+const mid=[...baseRem,ca]
+for(let j=i + 1;j<extCands.length;j++){
+const cb=clean[extCands[j]]
+if(!canAddToTeam(gd,mid,cb,c))continue
+const trial=team.map(cloneMonSpec)
+trial[s1]=cloneMonSpec(ca)
+trial[s2]=cloneMonSpec(cb)
+if((await evalUgFast(trial,screenRuns,29)).sc<baseScreen - 3.0)continue
+const ev=(await evalUgFast(trial,optRuns,29))
+if(ev.sc>curSc + 0.8){
+const confSc=(await evalUgFast(trial,optRuns,131)).sc
+const combined=0.5*(ev.sc + confSc)
+if(combined>bestPairConf){
+bestPairConf=combined
+bestPairSc=ev.sc
+bestPairTeam=trial
+}
+}
+}
+}
+}
+}
+if(bestPairTeam){
+curSc=bestPairSc
+curConfirmed=bestPairConf
+team=bestPairTeam
+}
+}
+
+if(optimizeBans){
+emitProgress(72,"优化地下探险变化技禁招")
+for(let mi=0;mi<team.length;mi++){
+const sp=resolveSpecies(gd,team[mi].id)
+if(!sp||String(team[mi]?.uid||"").startsWith("f:"))continue
+const lvCap=Math.min(100,team[mi].level)
+for(let i=sp.learnStatus.length - 1;i>=0;i--){
+if(sp.learnStatus[i].level>lvCap)continue
+const bidx=sp.learnStatus[i].moveIdx
+if(team[mi].banMoves.includes(bidx))continue
+team[mi].banMoves.push(bidx)
+team[mi].banKeys.push(gd.moves[bidx].key)
+const sc=(await evalUgFast(team,optRuns,29)).sc
+if(sc>=curSc + 0.35){
+curSc=sc
+}else{
+team[mi].banMoves.pop()
+team[mi].banKeys.pop()
+}
+}
+}
+}
+
+if(team.length>fixedPrefix + 1){
+emitProgress(80,"优化探险出战顺序")
+for(let i=fixedPrefix;i<team.length;i++){
+for(let j=i + 1;j<team.length;j++){
+const tmp=team[i]
+team[i]=team[j]
+team[j]=tmp
+const sc=(await evalUgFast(team,optRuns,29)).sc
+if(sc>curSc + 0.15){
+curSc=sc
+}else{
+team[j]=team[i]
+team[i]=tmp
+}
+}
+}
+}
+
+if(useGrowth){
+emitProgress(86,"收敛地下探险最低养成投入")
+const trimRuns=Math.max(optRuns,32)
+(await trimSideModeGrowthCo(
+gd,
+team,
+growth,
+async t=>(await evalUgMetrics(t,trimRuns,29)),
+(cand,peak,stepUnits)=>{
+const cGuar=0.5*(cand.p15_floor + cand.p20_floor)
+const pGuar=0.5*(peak.p15_floor + peak.p20_floor)
+return cGuar>=pGuar - 3.0&&cand.avg_floor>=peak.avg_floor - Math.max(2.0,1.2*stepUnits)
+}
+))
+pruneUnlearnedBansForTeam(gd,team)
+}
+
+emitProgress(92,"高精度地下探险复核")
+const tArr=team.map(monSpecToJson)
+const simOut=(await ugSpecsCo(
+gd,
+team,
+{
+themeTids,
+startFloor,
+maxFloor,
+maxDex,
+isNight,
+arceusOut,
+allyShinyBonus,
+runs:finalRuns,
+seed,
+wildPool:simPools.wildPool,
+guardPool:simPools.guardPool
+},
+true
+))
+
+return{
+mode:"recommend_underground",
+team:tArr,
+sim:simOut
+}
+}
+async function trimSideModeGrowthCo(gd,team,growth,evalFn,passesFn){
+if(!growth||(!growth.allowLevelUp&&!growth.allowRankUp))return
+const peak=(await evalFn(team))
+if(growth.allowRankUp){
+const locked=new Uint8Array(team.length)
+for(let step=0;step<team.length*5;step++){
+let bestIdx= -1
+let bestMarg= -1.0
+for(let i=0;i<team.length;i++){
+if(locked[i])continue
+const origRk=team[i].origRank>=0?team[i].origRank:team[i].rank
+if(team[i].rank<=origRk)continue
+const marg=calcMonRankStepMarginalUnits(gd,team[i],growth.regionXpMult)
+if(marg>bestMarg){
+bestMarg=marg
+bestIdx=i
+}
+}
+if(bestIdx<0)break
+const savedRk=team[bestIdx].rank
+const stepUnits=bestMarg
+team[bestIdx].rank=savedRk - 1
+const cand=(await evalFn(team))
+if(passesFn(cand,peak,stepUnits)){
+continue
+}
+team[bestIdx].rank=savedRk
+locked[bestIdx]=1
+}
+}
+if(growth.allowLevelUp){
+for(let i=0;i<team.length;i++){
+const origRk=team[i].origRank>=0?team[i].origRank:team[i].rank
+const origLv=team[i].origLevel>=1?team[i].origLevel:team[i].level
+if(team[i].rank>origRk||team[i].level<=origLv)continue
+const sp=resolveSpecies(gd,team[i].id)
+const bps=buildLevelBreakpoints(sp,origLv,team[i].level)
+let lo=0
+let hi=bps.length - 1
+let bestLv=team[i].level
+const savedLv=team[i].level
+while(lo<=hi){
+const mid=(lo + hi)>>1
+team[i].level=bps[mid]
+const cand=(await evalFn(team))
+if(passesFn(cand,peak,0.0)){
+bestLv=bps[mid]
+hi=mid - 1
+}else{
+lo=mid + 1
+}
+}
+team[i].level=bestLv<=savedLv?bestLv:savedLv
+}
+}
+}
 function dispatchSideModeRequest(gd,req,opts=null){
 if(!req||typeof req!=="object"){
 throw new Error("Request must be a JSON object")
@@ -17984,7 +18341,7 @@ towerRankPts,
 simulateTowerFromRequest,
 recommendTowerFromRequest,
 simulateUndergroundFromRequest,
-recommendUndergroundFromRequest,
+coop,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,
 prepareBlocBoss,
 buildBlocAllyUnits,
 runBlocSinglePrepared,
@@ -18006,7 +18363,7 @@ __mods["team_rec_core"]=(()=>{
 const{TYPE_NAMES,canUnequipMegaMon,getUnequippedBaseId}=__mods.data_loader
 const{simulateFromRequest}=__mods.battle_sim
 const{SPEED_FARM_MIN_WIN_RATE,computeTeamObjective}=__mods.teambuilder
-const{towerBaseLevel,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
+const{coopPause,recommendUndergroundFromRequestCo,towerBaseLevel,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
 const VALID_REGIONS=new Set(["kanto","johto","hoenn","sinnoh","unova","kalos"])
 const SHINY_DEX_QUEST_EXCL=new Set([442,479,610,611,612,636,637])
 const SHINY_DEX_LEGEND_EXCL=new Set([144,145,146,150,151,243,244,245,249,250,251,377,378,379,380,381,382,383,384,385,386,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,638,639,640,641,642,643,644,645,646,647,648,649,716,717,718,719,720,721])
@@ -21993,6 +22350,1133 @@ best={...baseResult,team:trialTeam,advice,value:candVal,avgFloor:candFloor}
 return best
 }
 
+async function ugReqCo(...args){
+await coopPause()
+return simulateUndergroundFromRequest(...args)
+}
+async function planUndergroundExpeditionsCo(gameData,ugPlanReq,opts=null){
+const emitProgress=(pct,label)=>{
+if(typeof opts?.onProgress==="function")opts.onProgress({pct,label})
+}
+if(!ugPlanReq||!Array.isArray(ugPlanReq.idleBays)){
+return{strategy:"total_value",remainingRuns:0,totalExpectedValue:0,reservedCarryCount:0,bays:[]}
+}
+const strategy=ugPlanReq.strategy==="max_depth"?"max_depth":"total_value"
+const objective=strategy==="max_depth"?"depth":"value"
+const isDeep=ugPlanReq.searchDepth==="deep"
+const recRuns=isDeep?40:20
+const adviceRuns=isDeep?32:16
+const swapRuns=isDeep?24:12
+const remainingRuns=Math.max(0,Math.trunc(Number(ugPlanReq.remainingRuns)||0))
+const liveBansByUid=ugPlanReq.liveBansByUid||{}
+const moveNamesZh=opts?.moveNamesZh||{}
+
+const bayResultsMap=new Map()
+const lockedValidBays=[]
+const unlockedBays=[]
+for(const bayInfo of ugPlanReq.idleBays){
+if(bayInfo.ignored){
+bayResultsMap.set(bayInfo.bay,{
+bay:bayInfo.bay,
+themeKey:bayInfo.themeKey,
+themeNameZh:bayInfo.themeNameZh,
+themeTypes:bayInfo.themeTypes,
+ignored:true,
+locked:false,
+status:"ignored",
+reason:"已忽略",
+currentUids:Array.isArray(bayInfo.currentUids)?bayInfo.currentUids.slice():[],
+team:[],
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:0,
+banAlert:null
+})
+}else if(bayInfo.locked&&Array.isArray(bayInfo.lockedTeam)&&bayInfo.lockedTeam.length===3){
+lockedValidBays.push(bayInfo)
+}else{
+unlockedBays.push(bayInfo)
+}
+}
+
+emitProgress(8,"评估锁定槽位与剩余次数")
+const liveFriendCounts={...(ugPlanReq.friendUsedCounts||{})}
+let runsLeftForLocked=remainingRuns
+let lockedCountUsed=0
+for(const bayInfo of lockedValidBays){
+if(runsLeftForLocked<=0){
+bayResultsMap.set(bayInfo.bay,{
+bay:bayInfo.bay,
+themeKey:bayInfo.themeKey,
+themeNameZh:bayInfo.themeNameZh,
+themeTypes:bayInfo.themeTypes,
+locked:true,
+status:"skipped_no_runs",
+reason:"今日剩余次数不足，本轮无需派发",
+team:bayInfo.lockedTeam,
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:maxTeamLootBonus(bayInfo.lockedTeam),
+banAlert:null
+})
+continue
+}
+runsLeftForLocked--
+lockedCountUsed++
+for(const m of bayInfo.lockedTeam){
+if(!m||(!m.is_lent&&!m.lent&&!String(m.source_uid||m.uid||"").startsWith("f:")))continue
+const fid=extractLentFriendId(m.source_uid||m.uid,m)
+if(fid)liveFriendCounts[fid]=(liveFriendCounts[fid]||0) + 1
+}
+const advice=(await evalUgTeamAtFloorsCo(gameData,bayInfo.lockedTeam,bayInfo.themeTypes,ugPlanReq,32,"value"))
+const pickedEval=advice?.evaluations?.find(e=>e.startFloor===advice.recommendedFloor)||advice?.evaluations?.[0]||null
+bayResultsMap.set(bayInfo.bay,{
+bay:bayInfo.bay,
+themeKey:bayInfo.themeKey,
+themeNameZh:bayInfo.themeNameZh,
+themeTypes:bayInfo.themeTypes,
+locked:true,
+status:"locked",
+team:bayInfo.lockedTeam,
+advice,
+value:Number(pickedEval?.value??advice?.value??0),
+avgFloor:Number(pickedEval?.avgFloor??0),
+lootBonus:maxTeamLootBonus(bayInfo.lockedTeam),
+banAlert:null
+})
+}
+
+const effectiveRuns=Math.max(0,remainingRuns - lockedCountUsed)
+const dispatchCap=Math.min(unlockedBays.length,effectiveRuns)
+if(dispatchCap===0){
+for(const bayInfo of unlockedBays){
+bayResultsMap.set(bayInfo.bay,{
+bay:bayInfo.bay,
+themeKey:bayInfo.themeKey,
+themeNameZh:bayInfo.themeNameZh,
+themeTypes:bayInfo.themeTypes,
+locked:false,
+status:"skipped_no_runs",
+reason:"今日剩余次数不足，本轮无需派发",
+team:[],
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:0,
+banAlert:null
+})
+}
+}else{
+let availOwn=Array.isArray(ugPlanReq.candidatePool)?ugPlanReq.candidatePool.slice():[]
+let availFriends=(Array.isArray(ugPlanReq.friendCandidates)?ugPlanReq.friendCandidates:[]).filter(m=>{
+const fid=extractLentFriendId(m.source_uid||m.uid,m)
+return!fid||(liveFriendCounts[fid]||0)<UG_FRIEND_DAILY_BORROW_MAX
+})
+let reservedCarryCount=0
+const removeUsed=team=>{
+const usedSet=new Set(team.map(m=>String(m.source_uid||m.uid)))
+for(const m of team){
+if(!m||(!m.is_lent&&!m.lent&&!String(m.source_uid||m.uid||"").startsWith("f:")))continue
+const fid=extractLentFriendId(m.source_uid||m.uid,m)
+if(fid)liveFriendCounts[fid]=(liveFriendCounts[fid]||0) + 1
+}
+availOwn=availOwn.filter(m=>!usedSet.has(String(m.source_uid||m.uid)))
+availFriends=availFriends.filter(m=>{
+const uid=String(m.source_uid||m.uid)
+if(usedSet.has(uid))return false
+const fid=extractLentFriendId(uid,m)
+return!fid||(liveFriendCounts[fid]||0)<UG_FRIEND_DAILY_BORROW_MAX
+})
+}
+
+const plannedEntries=[]
+if(strategy==="max_depth"){
+const pending=unlockedBays.slice()
+for(let step=0;step<dispatchCap&&pending.length>0;step++){
+emitProgress(15 + Math.round((step / Math.max(1,dispatchCap))*65),`极限冲层求解第 ${step + 1}/${dispatchCap} 槽`)
+let bestIdx= -1
+let bestPack=null
+for(let i=0;i<pending.length;i++){
+const bayInfo=pending[i]
+const ownScored=(await scoreOwnPoolForBayCo(gameData,availOwn,bayInfo,ugPlanReq,"depth",recRuns,adviceRuns))
+if(!ownScored)continue
+const fullScored=(await maybeInjectBestFriendMonCo(gameData,ownScored,availFriends,bayInfo,ugPlanReq,"depth",swapRuns))
+if(!bestPack||fullScored.avgFloor>bestPack.avgFloor + 0.05||(Math.abs(fullScored.avgFloor - bestPack.avgFloor)<=0.05&&fullScored.value>bestPack.value)){
+bestIdx=i
+bestPack=fullScored
+}
+}
+if(bestIdx<0||!bestPack)break
+const chosenBay=pending.splice(bestIdx,1)[0]
+removeUsed(bestPack.team)
+plannedEntries.push({bayInfo:chosenBay,...bestPack})
+}
+for(const skippedBay of pending){
+bayResultsMap.set(skippedBay.bay,{
+bay:skippedBay.bay,
+themeKey:skippedBay.themeKey,
+themeNameZh:skippedBay.themeNameZh,
+themeTypes:skippedBay.themeTypes,
+locked:false,
+status:unlockedBays.length>dispatchCap?"skipped_no_runs":"skipped_no_mons",
+reason:unlockedBays.length>dispatchCap?"今日剩余次数不足，本轮无需派发":"可用未占用宝可梦不足 3 只",
+team:[],
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:0,
+banAlert:null
+})
+}
+}else{
+const totalTeamsPossible=Math.min(effectiveRuns,Math.floor(availOwn.length / 3))
+const futureBatches=effectiveRuns>dispatchCap?Math.max(0,Math.min(totalTeamsPossible - dispatchCap,6)):0
+let workingOwn=availOwn.slice()
+const reservedCarries=[]
+if(futureBatches>0&&availOwn.length>=(dispatchCap + futureBatches)*3){
+const rankedByPower=availOwn.slice().sort((a,b)=>monPowerScore(gameData,b) - monPowerScore(gameData,a))
+
+const reserveSet=new Set()
+for(let i=0;i<futureBatches;i++){
+const pick=rankedByPower[dispatchCap + i]
+if(pick){
+reserveSet.add(String(pick.source_uid||pick.uid))
+reservedCarries.push(pick)
+}
+}
+if(reserveSet.size>0&&availOwn.length - reserveSet.size>=dispatchCap*3){
+workingOwn=availOwn.filter(m=>!reserveSet.has(String(m.source_uid||m.uid)))
+reservedCarryCount=reserveSet.size
+}
+}
+
+const pending=unlockedBays.slice()
+if(pending.length>dispatchCap){
+emitProgress(16,"剩余次数少于空闲槽，优选高收益主题槽")
+const rankedBays=[]
+for(const bayInfo of pending){
+const preview=(await scoreOwnPoolForBayCo(gameData,workingOwn,bayInfo,ugPlanReq,"value",Math.max(12,Math.floor(recRuns*0.7)),Math.max(10,Math.floor(adviceRuns*0.7))))
+rankedBays.push({bayInfo,score:preview?.value||0})
+}
+rankedBays.sort((a,b)=>b.score - a.score)
+const keepSet=new Set(rankedBays.slice(0,dispatchCap).map(x=>x.bayInfo.bay))
+for(const item of rankedBays.slice(dispatchCap)){
+bayResultsMap.set(item.bayInfo.bay,{
+bay:item.bayInfo.bay,
+themeKey:item.bayInfo.themeKey,
+themeNameZh:item.bayInfo.themeNameZh,
+themeTypes:item.bayInfo.themeTypes,
+locked:false,
+status:"skipped_no_runs",
+reason:"今日剩余次数不足，本轮无需派发",
+team:[],
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:0,
+banAlert:null
+})
+}
+pending.length=0
+for(const item of rankedBays){
+if(keepSet.has(item.bayInfo.bay))pending.push(item.bayInfo)
+}
+}
+
+const poolForAssign=workingOwn.slice()
+const dropFromWorking=team=>{
+const usedSet=new Set(team.map(m=>String(m.source_uid||m.uid)))
+for(let i=poolForAssign.length - 1;i>=0;i--){
+if(usedSet.has(String(poolForAssign[i].source_uid||poolForAssign[i].uid)))poolForAssign.splice(i,1)
+}
+removeUsed(team)
+}
+const usedSeedIds=new Set()
+const rankedCurrentPool=poolForAssign.slice().sort((a,b)=>monPowerScore(gameData,b) - monPowerScore(gameData,a))
+const carrySeeds=reservedCarryCount>0?rankedCurrentPool.slice(0,pending.length):[]
+
+for(let step=0;step<pending.length;step++){
+emitProgress(25 + Math.round((step / Math.max(1,pending.length))*45),`总收益优化第 ${step + 1}/${pending.length} 槽`)
+const bayInfo=pending[step]
+let subPool=poolForAssign
+if(reservedCarryCount>0&&carrySeeds.length===pending.length){
+const otherSeeds=new Set(carrySeeds.filter((m,idx)=>idx!==step&&!usedSeedIds.has(String(m.source_uid||m.uid))).map(m=>String(m.source_uid||m.uid)))
+const filtered=poolForAssign.filter(m=>!otherSeeds.has(String(m.source_uid||m.uid)))
+if(filtered.length>=3)subPool=filtered
+}
+const ownScored=(await scoreOwnPoolForBayCo(gameData,subPool,bayInfo,ugPlanReq,"value",recRuns,adviceRuns))
+if(!ownScored){
+bayResultsMap.set(bayInfo.bay,{
+bay:bayInfo.bay,
+themeKey:bayInfo.themeKey,
+themeNameZh:bayInfo.themeNameZh,
+themeTypes:bayInfo.themeTypes,
+locked:false,
+status:"skipped_no_mons",
+reason:"可用未占用宝可梦不足 3 只",
+team:[],
+advice:null,
+value:0,
+avgFloor:0,
+lootBonus:0,
+banAlert:null
+})
+continue
+}
+const fullScored=(await maybeInjectBestFriendMonCo(gameData,ownScored,availFriends,bayInfo,ugPlanReq,"value",swapRuns))
+for(const m of fullScored.team)usedSeedIds.add(String(m.source_uid||m.uid))
+dropFromWorking(fullScored.team)
+plannedEntries.push({bayInfo,...fullScored})
+}
+
+if(plannedEntries.length>=2){
+emitProgress(74,"执行跨槽位交换局部调优")
+for(const entry of plannedEntries){
+const baseAdv=(await evalUgTeamAtFloorsCo(gameData,entry.team,entry.bayInfo.themeTypes,ugPlanReq,swapRuns,"value"))
+const baseEv=baseAdv?.evaluations?.find(e=>e.startFloor===baseAdv.recommendedFloor)||baseAdv?.evaluations?.[0]
+entry.advice=baseAdv
+entry.value=Number(baseEv?.value??baseAdv?.value??entry.value??0)
+entry.avgFloor=Number(baseEv?.avgFloor??entry.avgFloor??0)
+}
+for(let a=0;a<plannedEntries.length;a++){
+for(let b=a + 1;b<plannedEntries.length;b++){
+let improved=true
+let guard=0
+while(improved&&guard<2){
+guard++
+improved=false
+const ea=plannedEntries[a]
+const eb=plannedEntries[b]
+const baseSum=ea.value + eb.value
+let bestSwap=null
+for(let ia=0;ia<3;ia++){
+for(let ib=0;ib<3;ib++){
+const ta=ea.team.slice()
+const tb=eb.team.slice()
+const tmp=ta[ia]
+ta[ia]=tb[ib]
+tb[ib]=tmp
+if(!ugTeamIsLegal(ta,gameData)||!ugTeamIsLegal(tb,gameData))continue
+const advA=(await evalUgTeamAtFloorsCo(gameData,ta,ea.bayInfo.themeTypes,ugPlanReq,swapRuns,"value"))
+const advB=(await evalUgTeamAtFloorsCo(gameData,tb,eb.bayInfo.themeTypes,ugPlanReq,swapRuns,"value"))
+const evA=advA?.evaluations?.find(e=>e.startFloor===advA.recommendedFloor)||advA?.evaluations?.[0]
+const evB=advB?.evaluations?.find(e=>e.startFloor===advB.recommendedFloor)||advB?.evaluations?.[0]
+const sumVal=Number(evA?.value??advA?.value??0) + Number(evB?.value??advB?.value??0)
+if(sumVal>baseSum + 1e-3&&(!bestSwap||sumVal>bestSwap.sumVal)){
+bestSwap={
+sumVal,
+ta,
+tb,
+advA,
+advB,
+valA:Number(evA?.value??advA?.value??0),
+valB:Number(evB?.value??advB?.value??0),
+floorA:Number(evA?.avgFloor??0),
+floorB:Number(evB?.avgFloor??0)
+}
+}
+}
+}
+if(bestSwap){
+ea.team=bestSwap.ta
+ea.advice=bestSwap.advA
+ea.value=bestSwap.valA
+ea.avgFloor=bestSwap.floorA
+eb.team=bestSwap.tb
+eb.advice=bestSwap.advB
+eb.value=bestSwap.valB
+eb.avgFloor=bestSwap.floorB
+improved=true
+}
+}
+}
+}
+}
+}
+
+emitProgress(90,"校验各槽位最优出发层与变化技")
+for(const entry of plannedEntries){
+const banAlert=(await evaluateSideModeBanOptimizationAlertCo(
+gameData,
+{
+mode:"recommend_underground",
+theme_types:entry.bayInfo.themeTypes,
+start_floor:entry.advice?.recommendedFloor||1,
+max_floor:Math.min(1000,Number(gameData?.cfg?.ugFloors)||1000),
+max_dex:ugPlanReq.maxDex,
+is_night:Boolean(ugPlanReq.isNight),
+arceus_unlocked:Boolean(ugPlanReq.arceusUnlocked),
+seed:ugPlanReq.seed + entry.bayInfo.bay*31
+},
+{team:entry.team,sim:null},
+liveBansByUid,
+moveNamesZh,
+{runs:Math.max(20,adviceRuns),seed:ugPlanReq.seed + entry.bayInfo.bay*31}
+))
+const opsByUid=new Map()
+if(banAlert?.showAlert){
+const liveMonMap=new Map(entry.team.filter(tm=>tm&&!tm.is_lent&&!String(tm.uid||"").startsWith("f:")).map(tm=>[String(tm.source_uid||tm.uid||""),tm]))
+const syncTasks=buildTeamBanSyncTasks({
+gd:gameData,
+team:entry.team.filter(tm=>tm&&!tm.is_lent&&!String(tm.uid||"").startsWith("f:")),
+banAlert,
+liveBansByUid,
+liveMonByUid:liveMonMap,
+isBloc:false,
+isWorldBoss:false
+})
+for(const[uid,ops]of syncTasks)opsByUid.set(uid,ops)
+}
+const effectiveTeam=entry.team.map(m=>{
+if(!m||m.is_lent||String(m.uid||"").startsWith("f:"))return{...m,ban:[]}
+const uid=String(m.source_uid||m.uid||"")
+const banSet=new Set(Array.isArray(liveBansByUid[uid])?liveBansByUid[uid]:[])
+for(const[moveKey,shouldBan]of opsByUid.get(uid)||[]){
+if(shouldBan)banSet.add(moveKey)
+else banSet.delete(moveKey)
+}
+return{...m,ban:[...banSet].sort()}
+})
+const advice=(await evalUgTeamAtFloorsCo(gameData,effectiveTeam,entry.bayInfo.themeTypes,ugPlanReq,32,"value"))
+const pickedEval=advice?.evaluations?.find(e=>e.startFloor===advice.recommendedFloor)||advice?.evaluations?.[0]||null
+bayResultsMap.set(entry.bayInfo.bay,{
+bay:entry.bayInfo.bay,
+themeKey:entry.bayInfo.themeKey,
+themeNameZh:entry.bayInfo.themeNameZh,
+themeTypes:entry.bayInfo.themeTypes,
+locked:false,
+status:"planned",
+team:effectiveTeam,
+advice,
+value:Number(pickedEval?.value??advice?.value??entry.value??0),
+avgFloor:Number(pickedEval?.avgFloor??entry.avgFloor??0),
+lootBonus:maxTeamLootBonus(effectiveTeam),
+banAlert
+})
+}
+ugPlanReq._reservedCarryCount=reservedCarryCount
+}
+
+const orderedBays=ugPlanReq.idleBays.map(b=>bayResultsMap.get(b.bay)).filter(Boolean)
+const totalExpectedValue=orderedBays.reduce((acc,b)=>acc + (b.status==="planned"||b.status==="locked"?Number(b.value)||0:0),0)
+emitProgress(99,"地下通道规划完成")
+return{
+strategy,
+remainingRuns,
+perDay:ugPlanReq.perDay||remainingRuns,
+sentToday:ugPlanReq.sentToday||0,
+reservedCarryCount:ugPlanReq._reservedCarryCount||0,
+totalExpectedValue,
+bays:orderedBays
+}
+}
+async function evalUgTeamAtFloorsCo(gameData,team,themeTypes,ugPlanReq,runs,objective){
+const lootBonus=maxTeamLootBonus(team)
+return (await evaluateUndergroundStartFloorsCo(gameData,{
+team,
+themeTypes,
+candidateFloors:ugPlanReq.candidateFloors,
+maxDex:ugPlanReq.maxDex,
+isNight:ugPlanReq.isNight,
+kalosUnlocked:ugPlanReq.kalosUnlocked,
+arceusUnlocked:ugPlanReq.arceusUnlocked,
+hasUncollectedPlates:ugPlanReq.hasUncollectedPlates,
+uncollectedEvoSinnohRatio:ugPlanReq.uncollectedEvoSinnohRatio,
+uncollectedEvoCrossRatio:ugPlanReq.uncollectedEvoCrossRatio,
+lootBonus,
+objective,
+runs,
+seed:ugPlanReq.seed
+}))
+}
+async function scoreOwnPoolForBayCo(gameData,pool,bayInfo,ugPlanReq,objective,recRuns,adviceRuns){
+const uniquePhysical=new Set(pool.map(m=>String(m.source_uid||m.uid)))
+if(uniquePhysical.size<3)return null
+const rec=(await recommendUndergroundFromRequestCo(gameData,{
+mode:"recommend_underground",
+candidate_pool:pool.map(m=>({...m,ban:[]})),
+theme_types:bayInfo.themeTypes,
+start_floor:ugPlanReq.candidateFloors[0]||1,
+max_floor:Math.min(1000,Number(gameData?.cfg?.ugFloors)||1000),
+max_dex:ugPlanReq.maxDex,
+is_night:Boolean(ugPlanReq.isNight),
+arceus_unlocked:Boolean(ugPlanReq.arceusUnlocked),
+default_level:100,
+optimize_bans:true,
+search_depth:ugPlanReq.searchDepth==="deep"?"deep":"standard",
+final_runs:recRuns,
+seed:ugPlanReq.seed + bayInfo.bay*31
+}))
+const team=Array.isArray(rec?.team)?rec.team.slice(0,3):[]
+if(team.length!==3)return null
+const advice=(await evalUgTeamAtFloorsCo(gameData,team,bayInfo.themeTypes,ugPlanReq,adviceRuns,objective))
+const pickedEval=advice?.evaluations?.find(e=>e.startFloor===advice.recommendedFloor)||advice?.evaluations?.[0]||null
+return{team,rec,advice,value:Number(pickedEval?.value??advice?.value??0),avgFloor:Number(pickedEval?.avgFloor??rec?.sim?.avg_floor??0)}
+}
+async function maybeInjectBestFriendMonCo(gameData,baseResult,friendPool,bayInfo,ugPlanReq,objective,evalRuns){
+if(!baseResult?.team?.length||!friendPool.length)return baseResult
+const sortedFriends=friendPool.slice().sort((a,b)=>(Number(b.loot_bonus)||0) - (Number(a.loot_bonus)||0)||monPowerScore(gameData,b) - monPowerScore(gameData,a))
+const byBonus=new Map()
+const shortlist=[]
+for(const f of sortedFriends){
+const key=String(Math.round((Number(f.loot_bonus)||0)*100))
+const list=byBonus.get(key)||[]
+if(list.length<3&&shortlist.length<6){
+list.push(f)
+byBonus.set(key,list)
+shortlist.push(f)
+}
+}
+let best=baseResult
+for(const f of shortlist){
+for(let slotIdx=0;slotIdx<3;slotIdx++){
+const trialTeam=baseResult.team.slice()
+trialTeam[slotIdx]=f
+if(!ugTeamIsLegal(trialTeam,gameData))continue
+const advice=(await evalUgTeamAtFloorsCo(gameData,trialTeam,bayInfo.themeTypes,ugPlanReq,evalRuns,objective))
+const pickedEval=advice?.evaluations?.find(e=>e.startFloor===advice.recommendedFloor)||advice?.evaluations?.[0]||null
+const candVal=Number(pickedEval?.value??advice?.value??0)
+const candFloor=Number(pickedEval?.avgFloor??0)
+const better=objective==="depth"?candFloor>best.avgFloor + 0.5||(Math.abs(candFloor - best.avgFloor)<=0.5&&candVal>best.value + 1e-6):candVal>best.value + 1e-6
+if(better){
+best={...baseResult,team:trialTeam,advice,value:candVal,avgFloor:candFloor}
+}
+}
+}
+return best
+}
+async function evaluateUndergroundStartFloorsCo(gameData,evalReq){
+if(!evalReq||!Array.isArray(evalReq.team)||evalReq.team.length!==3){
+throw new Error("evaluateUndergroundStartFloors requires a 3-mon team")
+}
+const floors=Array.isArray(evalReq.candidateFloors)&&evalReq.candidateFloors.length?evalReq.candidateFloors:[1]
+const runs=Math.max(1,Math.trunc(Number(evalReq.runs)||32))
+const seed=Math.trunc(Number(evalReq.seed)||42)
+const maxFloor=Math.min(1000,Number(gameData?.cfg?.ugFloors)||1000)
+const lootBonus=Number(evalReq.lootBonus)>0?Number(evalReq.lootBonus):maxTeamLootBonus(evalReq.team)
+const evaluations=[]
+for(const startFloor of floors){
+const sim=(await ugReqCo(gameData,{
+team:evalReq.team,
+theme_types:evalReq.themeTypes,
+start_floor:startFloor,
+max_floor:maxFloor,
+max_dex:evalReq.maxDex??721,
+is_night:Boolean(evalReq.isNight),
+arceus_unlocked:Boolean(evalReq.arceusUnlocked),
+official_duration:true,
+skip_replay:true,
+runs,
+seed
+}))
+const value=computeUndergroundTripValue(sim.expected_loot,null,{
+kalosUnlocked:Boolean(evalReq.kalosUnlocked),
+arceusUnlocked:Boolean(evalReq.arceusUnlocked),
+hasUncollectedPlates:Boolean(evalReq.hasUncollectedPlates),
+uncollectedEvoSinnohRatio:evalReq.uncollectedEvoSinnohRatio??0,
+uncollectedEvoCrossRatio:evalReq.uncollectedEvoCrossRatio??0,
+lootBonus
+})
+evaluations.push({
+startFloor,
+value,
+durationMin:Number(sim.avg_duration_min)||0,
+avgFloor:Number(sim.avg_floor)||0,
+p10Floor:Number(sim.p10_floor)||0,
+p15Floor:Number(sim.p15_floor??sim.p10_floor)||0,
+p20Floor:Number(sim.p20_floor??sim.p10_floor)||0,
+p90Floor:Number(sim.p90_floor)||0,
+expectedLoot:sim.expected_loot
+})
+}
+return selectOptimalUndergroundStartFloor(evaluations,{objective:evalReq.objective==="depth"?"depth":"value"})
+}
+async function evaluateSideModeBanOptimizationAlertCo(gameData,recommendReq,recResult,liveBansByUid={},moveNamesZh={},options={}){
+const reqMode=String(recommendReq?.mode||"")
+const buildSilentResult=(reason,metricKind="none",metricLabel="")=>({
+showAlert:false,
+hasDiff:false,
+reason,
+metricKind,
+metricLabel,
+liveText:"",
+optText:"",
+deltaText:"",
+liveWinRate:null,
+optWinRate:null,
+deltaWinRate:0,
+liveVal:null,
+optVal:null,
+deltaVal:0,
+items:[],
+diffItems:[]
+})
+
+if(reqMode==="recommend_world_boss"){
+return buildSilentResult("exempt_world_boss","none","")
+}
+if(!recommendReq||!recResult){
+return buildSilentResult("empty")
+}
+
+const runs=Math.max(20,Math.trunc(Number(options.runs)||60))
+const seed=Math.trunc(Number(options.seed??recommendReq.seed??42))
+
+if(reqMode==="recommend_raid"){
+const topRec=recResult.recommendations?.[0]
+const fullTeam=Array.isArray(topRec?.team)?topRec.team:[]
+const ownTeam=fullTeam.filter(m=>m&&!m.is_lent&&!String(m.source_uid||m.uid||"").startsWith("f:"))
+const recLentAllies=Array.isArray(topRec?.lent_team)?topRec.lent_team:fullTeam.filter(m=>m&&(m.is_lent||String(m.source_uid||m.uid||"").startsWith("f:")))
+const effectiveFixedAllies=recLentAllies.length?recLentAllies:Array.isArray(recommendReq.fixed_allies)?recommendReq.fixed_allies:[]
+if(!ownTeam.length||!(Number(topRec?.win_rate)>0))return buildSilentResult("no_win","win_rate","胜率")
+const raidBattles=recommendReq.battle?[recommendReq.battle]:null
+const diff=diffTeamStatusBans(gameData,ownTeam,liveBansByUid,moveNamesZh,raidBattles)
+if(!diff.items.length)return buildSilentResult("already_optimal","win_rate","胜率")
+
+const reuseTopSim=Boolean(topRec?.sim&&Number(topRec.sim.runs)>0&&options.runs==null)
+const effectiveRuns=reuseTopSim?Math.trunc(Number(topRec.sim.runs)):Math.max(40,runs)
+const effectiveSeed=reuseTopSim?Math.trunc(Number(topRec.sim.seed??seed)):seed
+const baseSimReq={
+battle:recommendReq.battle,
+bot_dex_max:recommendReq.bot_dex_max,
+...(effectiveFixedAllies.length?{fixed_allies:effectiveFixedAllies}:{}),
+...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),
+runs:effectiveRuns,
+seed:effectiveSeed,
+capture_replay:false
+}
+const liveSim=simulateRaidFromRequest(gameData,{...baseSimReq,mine:diff.liveTeamSpecs})
+const optSim=reuseTopSim?topRec.sim:simulateRaidFromRequest(gameData,{...baseSimReq,mine:diff.optTeamSpecs})
+const speedFarm=options.speedFarm!=null?Boolean(options.speedFarm):Boolean(recommendReq.speed_farm)
+const compareOptions={
+minGain:options.minGain,
+speedFarm,
+teamSize:6,
+multiNonGauntlet:false
+}
+let comparison=compareWinOrSpeedBanGain(liveSim,optSim,compareOptions)
+let items=[]
+if(comparison.showAlert){
+const statusDiffUids=new Set(diff.items.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){
+const optWinRate=Number(optSim.win_rate||0)
+const optStallRate=Number(optSim.stall_rate||0)
+const optRounds=Number(optSim.avg_rounds||0)
+let currentSpecs=diff.optTeamSpecs.map(spec=>({...spec,ban:[...(spec.ban||[])]}))
+let currentSim=optSim
+for(let i=0;i<currentSpecs.length;i++){
+const physicalUid=String(currentSpecs[i].source_uid||String(currentSpecs[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialSpecs=currentSpecs.slice()
+trialSpecs[i]={...currentSpecs[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=simulateRaidFromRequest(gameData,{...baseSimReq,mine:trialSpecs})
+const canDropBanChange=!compareWinOrSpeedBanGain(trialSim,optSim,compareOptions).showAlert&&Number(trialSim.win_rate||0)>=optWinRate - 0.005 - 1e-9&&Number(trialSim.stall_rate||0)<=optStallRate + 1e-9&&(!compareOptions.speedFarm||optWinRate<SPEED_FARM_MIN_WIN_RATE - 1e-9||Number(trialSim.avg_rounds||0)<=optRounds + 0.35)&&compareWinOrSpeedBanGain(liveSim,trialSim,compareOptions).showAlert
+if(canDropBanChange){
+currentSpecs=trialSpecs
+currentSim=trialSim
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){
+comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+}
+}
+items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
+}
+const hasUnbanDamaging=diff.items.some(item=>item.toUnbanDamaging?.length>0)
+if(!comparison.showAlert&&hasUnbanDamaging){
+items=filterUnbanDamagingOnlyItems(diff.items)
+}
+const showAlert=comparison.showAlert||hasUnbanDamaging
+return{
+...comparison,
+showAlert,
+hasUnbanDamaging,
+reason:comparison.showAlert?comparison.reason:hasUnbanDamaging?"unban_damaging":comparison.reason,
+hasDiff:diff.items.length>0,
+items:showAlert?items:[],
+diffItems:diff.items
+}
+}
+
+if(reqMode==="recommend_candy"){
+const team=Array.isArray(recResult.team)?recResult.team:[]
+if(!team.length)return buildSilentResult("empty","avg_floor","期望层数")
+const diff=diffTeamStatusBans(gameData,team,liveBansByUid,moveNamesZh)
+if(!diff.items.length)return buildSilentResult("already_optimal","avg_floor","期望层数")
+
+const reuseRecSim=Boolean(recResult?.sim&&Number(recResult.sim.runs)>0&&options.runs==null)
+const effectiveRuns=reuseRecSim?Math.trunc(Number(recResult.sim.runs)):runs
+const effectiveSeed=reuseRecSim?Math.trunc(Number(recResult.sim.seed??seed)):seed
+const baseSimReq={
+type:recommendReq.type,
+max_dex:recommendReq.max_dex,
+start_floor:recommendReq.start_floor||1,
+max_floor:recommendReq.max_floor,
+is_night:Boolean(recommendReq.is_night),
+...(recommendReq.day_key?{day_key:recommendReq.day_key}:{}),
+...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),
+runs:effectiveRuns,
+seed:effectiveSeed
+}
+const liveSim=simulateCandyFromRequest(gameData,{...baseSimReq,team:diff.liveTeamSpecs})
+const optSim=reuseRecSim?recResult.sim:simulateCandyFromRequest(gameData,{...baseSimReq,team:diff.optTeamSpecs})
+const liveVal=Number(liveSim.avg_floor||0)
+let optVal=Number(optSim.avg_floor||0)
+const originalOptVal=optVal
+let deltaVal=optVal - liveVal
+const minGain=options.minGain!=null?Number(options.minGain):Math.max(0.8,liveVal*0.015)
+const hasUnbanDamaging=diff.items.some(item=>item.toUnbanDamaging?.length>0)
+const gainOk=deltaVal>=minGain
+let items=[]
+if(gainOk){
+const statusDiffUids=new Set(diff.items.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){
+let currentSpecs=diff.optTeamSpecs.map(spec=>({...spec,ban:[...(spec.ban||[])]}))
+for(let i=0;i<currentSpecs.length;i++){
+const physicalUid=String(currentSpecs[i].source_uid||String(currentSpecs[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialSpecs=currentSpecs.slice()
+trialSpecs[i]={...currentSpecs[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=simulateCandyFromRequest(gameData,{...baseSimReq,team:trialSpecs})
+const trialVal=Number(trialSim.avg_floor||0)
+if(trialVal>=originalOptVal - 0.3 - 1e-9&&trialVal - liveVal>=minGain){
+currentSpecs=trialSpecs
+optVal=trialVal
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){
+deltaVal=optVal - liveVal
+}
+}
+items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
+}else if(hasUnbanDamaging){
+items=filterUnbanDamagingOnlyItems(diff.items)
+}
+const showAlert=gainOk||hasUnbanDamaging
+return{
+showAlert,
+hasUnbanDamaging,
+hasDiff:diff.items.length>0,
+reason:gainOk?"gain":hasUnbanDamaging?"unban_damaging":"no_substantial_gain",
+metricKind:"avg_floor",
+metricLabel:"期望层数",
+liveText:`${liveVal.toFixed(1)} 层`,
+optText:`${optVal.toFixed(1)} 层`,
+deltaText:`${deltaVal>=0?"+":""}${deltaVal.toFixed(1)} 层`,
+liveWinRate:null,
+optWinRate:null,
+deltaWinRate:0,
+liveVal,
+optVal,
+deltaVal,
+items:showAlert?items:[],
+diffItems:diff.items
+}
+}
+
+if(reqMode==="recommend_underground"){
+const team=Array.isArray(recResult.team)?recResult.team:[]
+if(!team.length)return buildSilentResult("empty","avg_floor","期望层数")
+const diff=diffTeamStatusBans(gameData,team,liveBansByUid,moveNamesZh)
+if(!diff.items.length)return buildSilentResult("already_optimal","avg_floor","期望层数")
+
+const reuseRecSim=Boolean(recResult?.sim&&Number(recResult.sim.runs)>0&&options.runs==null)
+const effectiveRuns=reuseRecSim?Math.trunc(Number(recResult.sim.runs)):runs
+const effectiveSeed=reuseRecSim?Math.trunc(Number(recResult.sim.seed??seed)):seed
+const baseSimReq={
+theme_types:recommendReq.theme_types,
+start_floor:recommendReq.start_floor,
+max_floor:recommendReq.max_floor,
+max_dex:recommendReq.max_dex,
+is_night:Boolean(recommendReq.is_night),
+arceus_unlocked:Boolean(recommendReq.arceus_unlocked),
+...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),
+runs:effectiveRuns,
+seed:effectiveSeed
+}
+const liveSim=(await ugReqCo(gameData,{...baseSimReq,team:diff.liveTeamSpecs}))
+const optSim=reuseRecSim?recResult.sim:(await ugReqCo(gameData,{...baseSimReq,team:diff.optTeamSpecs}))
+const liveVal=Number(liveSim.avg_floor||0)
+let optVal=Number(optSim.avg_floor||0)
+const originalOptVal=optVal
+let deltaVal=optVal - liveVal
+const minGain=options.minGain!=null?Number(options.minGain):Math.max(1.5,liveVal*0.012)
+const hasUnbanDamaging=diff.items.some(item=>item.toUnbanDamaging?.length>0)
+const gainOk=deltaVal>=minGain
+let items=[]
+if(gainOk){
+const statusDiffUids=new Set(diff.items.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){
+let currentSpecs=diff.optTeamSpecs.map(spec=>({...spec,ban:[...(spec.ban||[])]}))
+for(let i=0;i<currentSpecs.length;i++){
+const physicalUid=String(currentSpecs[i].source_uid||String(currentSpecs[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialSpecs=currentSpecs.slice()
+trialSpecs[i]={...currentSpecs[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=(await ugReqCo(gameData,{...baseSimReq,team:trialSpecs}))
+const trialVal=Number(trialSim.avg_floor||0)
+if(trialVal>=originalOptVal - 0.3 - 1e-9&&trialVal - liveVal>=minGain){
+currentSpecs=trialSpecs
+optVal=trialVal
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){
+deltaVal=optVal - liveVal
+}
+}
+items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
+}else if(hasUnbanDamaging){
+items=filterUnbanDamagingOnlyItems(diff.items)
+}
+const showAlert=gainOk||hasUnbanDamaging
+return{
+showAlert,
+hasUnbanDamaging,
+hasDiff:diff.items.length>0,
+reason:gainOk?"gain":hasUnbanDamaging?"unban_damaging":"no_substantial_gain",
+metricKind:"avg_floor",
+metricLabel:"期望层数",
+liveText:`${liveVal.toFixed(1)} 层`,
+optText:`${optVal.toFixed(1)} 层`,
+deltaText:`${deltaVal>=0?"+":""}${deltaVal.toFixed(1)} 层`,
+liveWinRate:null,
+optWinRate:null,
+deltaWinRate:0,
+liveVal,
+optVal,
+deltaVal,
+items:showAlert?items:[],
+diffItems:diff.items
+}
+}
+
+if(reqMode==="recommend_tower"){
+const team=Array.isArray(recResult.team)?recResult.team:[]
+const pool=Array.isArray(recommendReq.candidate_pool)?recommendReq.candidate_pool:[]
+if(!team.length||!pool.length)return buildSilentResult("empty","avg_floor","期望层数")
+const diff=diffTeamStatusBans(gameData,team,liveBansByUid,moveNamesZh)
+const autoSwitch=recommendReq.auto_switch!==false
+
+const recByUid=new Map(team.map(teamMon=>[String(teamMon.source_uid||String(teamMon.uid||"").replace(/:unequip$/,"")),teamMon]))
+const liveBox=[]
+const optBox=[]
+for(const candidate of pool){
+const uid=String(candidate.source_uid||String(candidate.uid||"").replace(/:unequip$/,""))
+const fallbackBans=Array.isArray(liveBansByUid[uid])?liveBansByUid[uid]:Array.isArray(candidate.ban)?candidate.ban:[]
+const teamMon=recByUid.get(uid)
+if(teamMon){
+const updatedCandidate={
+...candidate,
+id:teamMon.id,
+level:teamMon.level??candidate.level,
+rank:teamMon.rank??candidate.rank,
+...(Array.isArray(candidate.forms)?{forms:candidate.forms}:{})
+}
+liveBox.push({...updatedCandidate,ban:diff.liveByUid?.[uid]??fallbackBans})
+optBox.push({...updatedCandidate,ban:diff.optByUid?.[uid]??(Array.isArray(teamMon.ban)?teamMon.ban:[])})
+}else{
+const unchangedCandidate={...candidate,ban:fallbackBans}
+liveBox.push(unchangedCandidate)
+optBox.push(unchangedCandidate)
+}
+}
+const effectiveRuns=options.runs!=null?Math.min(runs,60):Math.min(Number(recResult?.sim?.runs||recommendReq.final_runs||40),80)
+const baseSimReq={
+max_dex:recommendReq.max_dex,
+max_floor:recommendReq.max_floor,
+auto_switch:autoSwitch,
+is_night:!!recommendReq.is_night,
+...(recommendReq.week_key?{week_key:recommendReq.week_key}:{}),
+...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),
+runs:effectiveRuns,
+seed
+}
+const liveSim=!diff.items.length&&autoSwitch&&recResult?.sim?.mode==="simulate_tower"?recResult.sim:simulateTowerFromRequest(gameData,{...baseSimReq,box:liveBox})
+let autoSwitchAlert=null
+if(!autoSwitch){
+const onSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:liveBox,auto_switch:true})
+const liveAvgFloor= +liveSim.avg_floor||0
+const onAvgFloor= +onSim.avg_floor||0
+if(onAvgFloor>liveAvgFloor + 0.3)autoSwitchAlert={liveAvg:liveAvgFloor,onAvg:onAvgFloor,deltaAvg:onAvgFloor - liveAvgFloor}
+}
+let pausedRunInfo=null
+const pausedRun=recommendReq.paused_run
+if(pausedRun?.box?.length){
+const pausedSim=simulateTowerFromRequest(gameData,{
+...baseSimReq,
+start_floor:pausedRun.startFloor,
+preserve_first_n:pausedRun.preserveFirstN,
+box:pausedRun.box
+})
+pausedRunInfo={
+startFloor:pausedRun.startFloor,
+aliveCount:pausedRun.aliveCount,
+totalCount:pausedRun.totalCount,
+avgFloor: +pausedSim.avg_floor||0,
+p10Floor:pausedSim.p10_floor??0,
+p90Floor:pausedSim.p90_floor??0,
+avgBp: +pausedSim.avg_bp||0
+}
+}
+if(!diff.items.length)return{...buildSilentResult("already_optimal","avg_floor","期望层数"),liveSim,autoSwitchAlert,pausedRunInfo}
+const optSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:optBox})
+const liveVal=Number(liveSim.avg_floor||0)
+let optVal=Number(optSim.avg_floor||0)
+const originalOptVal=optVal
+let deltaVal=optVal - liveVal
+const minGain=options.minGain!=null?Number(options.minGain):Math.max(1.0,liveVal*0.012)
+const hasUnbanDamaging=diff.items.some(item=>item.toUnbanDamaging?.length>0)
+const gainOk=deltaVal>=minGain
+let items=[]
+if(gainOk){
+const statusDiffUids=new Set(diff.items.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){
+let currentBox=optBox.map(entry=>({...entry,ban:[...(entry.ban||[])]}))
+for(let i=0;i<currentBox.length;i++){
+const physicalUid=String(currentBox[i].source_uid||String(currentBox[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialBox=currentBox.slice()
+trialBox[i]={...currentBox[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:trialBox})
+const trialVal=Number(trialSim.avg_floor||0)
+if(trialVal>=originalOptVal - 0.3 - 1e-9&&trialVal - liveVal>=minGain){
+currentBox=trialBox
+optVal=trialVal
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){
+deltaVal=optVal - liveVal
+}
+}
+items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
+}else if(hasUnbanDamaging){
+items=filterUnbanDamagingOnlyItems(diff.items)
+}
+const showAlert=gainOk||hasUnbanDamaging
+return{
+showAlert,
+hasUnbanDamaging,
+hasDiff:diff.items.length>0,
+reason:gainOk?"gain":hasUnbanDamaging?"unban_damaging":"no_substantial_gain",
+metricKind:"avg_floor",
+metricLabel:"期望层数",
+liveText:`${liveVal.toFixed(1)} 层`,
+optText:`${optVal.toFixed(1)} 层`,
+deltaText:`${deltaVal>=0?"+":""}${deltaVal.toFixed(1)} 层`,
+liveWinRate:null,
+optWinRate:null,
+deltaWinRate:0,
+liveVal,
+optVal,
+deltaVal,
+items:showAlert?items:[],
+diffItems:diff.items,
+liveSim,
+autoSwitchAlert,
+pausedRunInfo
+}
+}
+
+if(reqMode==="recommend_bloc"){
+const team=Array.isArray(recResult.team)?recResult.team:[]
+if(!team.length)return buildSilentResult("empty","avg_total_damage","期望伤害")
+const diff=diffTeamStatusBans(gameData,team,liveBansByUid,moveNamesZh,null,{isBloc:true})
+const reuseRecSim=Boolean(recResult?.sim&&Number(recResult.sim.runs)>0&&options.runs==null)
+const effectiveRuns=reuseRecSim?Math.trunc(Number(recResult.sim.runs)):runs
+const effectiveSeed=reuseRecSim?Math.trunc(Number(recResult.sim.seed??seed)):seed
+const baseSimReq={
+boss_id:recommendReq.boss_id,
+taste:recommendReq.taste,
+...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),
+runs:effectiveRuns,
+seed:effectiveSeed
+}
+
+const blocNukeItems=[]
+const damagingBanKeysByIndex=team.map(teamMon=>{
+const species=gameData.getSpecies(teamMon.id)
+const damagingKeys=new Set()
+if(species&&Array.isArray(species.learnDamaging)){
+for(const learnEntry of species.learnDamaging){
+const move=gameData.moves[learnEntry.moveIdx]
+if(move?.key)damagingKeys.add(move.key)
+}
+}
+const recommendedDamaging=(Array.isArray(teamMon.ban)?teamMon.ban:[]).filter(moveKey=>damagingKeys.has(moveKey))
+if(recommendedDamaging.length){
+const physicalUid=String(teamMon.source_uid||String(teamMon.uid||"").replace(/:unequip$/,""))
+const liveBanSet=new Set(Array.isArray(liveBansByUid[physicalUid])?liveBansByUid[physicalUid]:[])
+blocNukeItems.push({
+uid:physicalUid,
+id:teamMon.id,
+nameZh:species?.nameZh||species?.name_zh||species?.name||`#${teamMon.id}`,
+moves:recommendedDamaging.sort().map(moveKey=>({key:moveKey,nameZh:moveNamesZh[moveKey]||moveKey,active:liveBanSet.has(moveKey)}))
+})
+}
+return new Set(recommendedDamaging)
+})
+
+const optSim=blocNukeItems.length||diff.items.length?(reuseRecSim?recResult.sim:simulateBlocFromRequest(gameData,{...baseSimReq,team:diff.optTeamSpecs})):null
+
+let blocNukeAlert=null
+if(blocNukeItems.length){
+const noNukeTeamSpecs=diff.optTeamSpecs.map((spec,idx)=>({
+...spec,
+ban:(spec.ban||[]).filter(moveKey=>!damagingBanKeysByIndex[idx].has(moveKey))
+}))
+const noNukeSim=simulateBlocFromRequest(gameData,{...baseSimReq,team:noNukeTeamSpecs})
+const noNukeDamage=Number(noNukeSim.avg_total_damage||0)
+const optDamage=Number(optSim.avg_total_damage||0)
+blocNukeAlert={
+title:"首领专属增伤禁招（打其他玩法记得解禁）",
+items:blocNukeItems,
+noNukeDmg:noNukeDamage,
+optDmg:optDamage,
+deltaDmg:optDamage - noNukeDamage,
+noNukeStep:formatBlocProgress(noNukeSim,gameData),
+optStep:formatBlocProgress(optSim,gameData)
+}
+}
+
+const nonNukeDiffs=diff.items.filter(item=>item.toBan?.length||item.toUnban?.length||item.toUnbanDamaging?.length)
+if(!nonNukeDiffs.length){
+return{
+...buildSilentResult("already_optimal","avg_total_damage","期望伤害"),
+hasDiff:diff.items.length>0,
+diffItems:diff.items,
+blocNukeAlert
+}
+}
+
+const liveStatusSpecs=diff.liveTeamSpecs.map((spec,idx)=>({
+...spec,
+ban:Array.from(new Set([...(spec.ban||[]).filter(moveKey=>!damagingBanKeysByIndex[idx].has(moveKey)),...damagingBanKeysByIndex[idx]]))
+}))
+const liveSim=simulateBlocFromRequest(gameData,{...baseSimReq,team:liveStatusSpecs})
+const liveVal=Number(liveSim.avg_total_damage||0)
+let optVal=Number(optSim.avg_total_damage||0)
+const originalOptVal=optVal
+let deltaVal=optVal - liveVal
+const minGain=options.minGain!=null?Number(options.minGain):Math.max(5000,liveVal*0.015)
+const hasUnbanDamaging=nonNukeDiffs.some(item=>item.toUnbanDamaging?.length>0)
+const gainOk=deltaVal>=minGain
+let items=[]
+if(gainOk){
+const statusDiffUids=new Set(nonNukeDiffs.filter(item=>item.toBan?.length||item.toUnban?.length).map(item=>String(item.uid)))
+const prunedStatusUids=new Set()
+if(statusDiffUids.size>=2){
+const tolerance=Math.max(1500,originalOptVal*0.003)
+let currentSpecs=diff.optTeamSpecs.map(spec=>({...spec,ban:[...(spec.ban||[])]}))
+for(let i=0;i<currentSpecs.length;i++){
+const physicalUid=String(currentSpecs[i].source_uid||String(currentSpecs[i].uid||"").replace(/:unequip$/,""))
+if(!statusDiffUids.has(physicalUid))continue
+const trialSpecs=currentSpecs.slice()
+trialSpecs[i]={...currentSpecs[i],ban:diff.liveCleanByUid[physicalUid]||[]}
+const trialSim=simulateBlocFromRequest(gameData,{...baseSimReq,team:trialSpecs})
+const trialVal=Number(trialSim.avg_total_damage||0)
+if(trialVal>=originalOptVal - tolerance&&trialVal - liveVal>=minGain){
+currentSpecs=trialSpecs
+optVal=trialVal
+prunedStatusUids.add(physicalUid)
+}
+}
+if(prunedStatusUids.size>0){
+deltaVal=optVal - liveVal
+}
+}
+items=applyPrunedStatusItems(nonNukeDiffs,prunedStatusUids,true)
+}else if(hasUnbanDamaging){
+items=filterUnbanDamagingOnlyItems(nonNukeDiffs)
+}
+const showAlert=gainOk||hasUnbanDamaging
+return{
+showAlert,
+hasUnbanDamaging,
+hasDiff:diff.items.length>0,
+reason:gainOk?"gain":hasUnbanDamaging?"unban_damaging":"no_substantial_gain",
+metricKind:"avg_total_damage",
+metricLabel:"期望伤害",
+liveText:formatDamageZh(liveVal),
+optText:formatDamageZh(optVal),
+deltaText:`${deltaVal>=0?"+":""}${formatDamageZh(deltaVal)}`,
+liveWinRate:null,
+optWinRate:null,
+deltaWinRate:0,
+liveVal,
+optVal,
+deltaVal,
+items:showAlert?items:[],
+diffItems:diff.items,
+blocNukeAlert
+}
+}
+
+return buildSilentResult("unsupported_mode")
+}
+async function attachUndergroundAdviceToResultCo(gameData,recommendReq,result,options=null){
+if(!result||String(recommendReq?.mode||"")!=="recommend_underground")return result
+const recommendedTeam=Array.isArray(result.team)?result.team:[]
+if(recommendedTeam.length!==3)return result
+let effectiveTeam=recommendedTeam
+const hasPostSyncContext=Boolean(options&&typeof options==="object"&&(options.banAlert||options.liveBansByUid))
+if(hasPostSyncContext){
+const liveBansByUid=options.liveBansByUid&&typeof options.liveBansByUid==="object"?options.liveBansByUid:{}
+const banAlert=options.banAlert||null
+const ownMons=recommendedTeam.filter(tm=>tm&&!tm.is_lent&&!String(tm.source_uid||tm.uid||"").startsWith("f:"))
+const liveMonMap=new Map(ownMons.map(tm=>[String(tm.source_uid||tm.uid||"").replace(/:unequip$/,""),tm]))
+const syncTasks=buildTeamBanSyncTasks({
+gd:gameData,
+team:ownMons,
+banAlert,
+liveBansByUid,
+liveMonByUid:liveMonMap,
+isBloc:false,
+isWorldBoss:false
+})
+const opsByUid=new Map(syncTasks)
+effectiveTeam=recommendedTeam.map(m=>{
+if(!m||m.is_lent||String(m.source_uid||m.uid||"").startsWith("f:"))return{...m,ban:[]}
+const uid=String(m.source_uid||m.uid||"").replace(/:unequip$/,"")
+const banSet=new Set(Array.isArray(liveBansByUid[uid])?liveBansByUid[uid]:Array.isArray(m.ban)?m.ban:[])
+for(const[moveKey,shouldBan]of opsByUid.get(uid)||[]){
+if(shouldBan)banSet.add(moveKey)
+else banSet.delete(moveKey)
+}
+return{...m,ban:[...banSet].sort()}
+})
+}
+const meta=recommendReq.ug_start_meta||{}
+const candidateFloors=Array.isArray(meta.candidateFloors)&&meta.candidateFloors.length?meta.candidateFloors:[1]
+const ugAdvice=(await evaluateUndergroundStartFloorsCo(gameData,{
+team:effectiveTeam,
+themeTypes:Array.isArray(recommendReq.theme_types)?recommendReq.theme_types:meta.themeTypes||["normal","bug","flying"],
+candidateFloors,
+maxDex:recommendReq.max_dex??meta.maxDex??721,
+isNight:Boolean(recommendReq.is_night??meta.isNight),
+kalosUnlocked:meta.kalosUnlocked!=null?Boolean(meta.kalosUnlocked):true,
+arceusUnlocked:recommendReq.arceus_unlocked!=null?Boolean(recommendReq.arceus_unlocked):Boolean(meta.arceusUnlocked),
+hasUncollectedPlates:Boolean(meta.hasUncollectedPlates),
+uncollectedEvoSinnohRatio:meta.uncollectedEvoSinnohRatio??0,
+uncollectedEvoCrossRatio:meta.uncollectedEvoCrossRatio??0,
+runs:recommendReq.search_depth==="deep"?48:32,
+seed:recommendReq.seed||42
+}))
+if(ugAdvice){
+result.ug_advice=ugAdvice
+result.ug_effective_team=effectiveTeam
+}
+return result
+}
 function planUndergroundExpeditions(gameData,ugPlanReq,opts=null){
 const emitProgress=(pct,label)=>{
 if(typeof opts?.onProgress==="function")opts.onProgress({pct,label})
@@ -22413,6 +23897,10 @@ bays:orderedBays
 }
 
 return{
+planUndergroundExpeditionsCo,
+evaluateUndergroundStartFloorsCo,
+evaluateSideModeBanOptimizationAlertCo,
+attachUndergroundAdviceToResultCo,
 SPEED_FARM_MIN_WIN_RATE,
 VALID_REGIONS,
 SHINY_DEX_QUEST_EXCL,
@@ -22929,6 +24417,7 @@ stopHelpers()
 }
 
 function ensureWorker(){
+if(threadsBlocked)return null
 if(workerInstance)return workerInstance
 if(typeof targetWindow?.Worker!=="function"||typeof targetWindow?.Blob!=="function"||!targetWindow?.URL?.createObjectURL||!workerSource){
 return null
@@ -22941,7 +24430,9 @@ const createdWorker=new targetWindow.Worker(blobUrl)
 try{
 targetWindow.URL.revokeObjectURL(blobUrl)
 }catch{}
+let everAnswered=false
 createdWorker.onmessage=messageEvent=>{
+everAnswered=true
 const messageData=messageEvent?.data||{}
 const pendingSlot=pendingRequests.get(messageData.reqId)
 if(!pendingSlot)return
@@ -22957,6 +24448,23 @@ pendingSlot.reject(new Error(messageData.error||"Worker 计算失败"))
 }
 }
 createdWorker.onerror=workerError=>{
+if(!everAnswered){
+// 一次都没启动成功：是页面不允许，不是计算出错。把等着的任务改到页面里算
+threadsBlocked=true
+stopHelpers()
+helpersLinkedTo=null
+const waiting=Array.from(pendingRequests.values())
+pendingRequests.clear()
+try{
+createdWorker.terminate()
+}catch{}
+workerInstance=null
+for(const item of waiting){
+if(item.payload)runViaMainThread(item.payload).then(item.resolve,item.reject)
+else item.reject(new Error("后台计算没能启动"))
+}
+return
+}
 const failureReason=new Error(workerError?.message||"Web Worker 执行异常")
 for(const[,pendingSlot]of pendingRequests)pendingSlot.reject(failureReason)
 pendingRequests.clear()
@@ -22984,6 +24492,12 @@ return null
 function cancelPending(kind=null,reasonMessage="已取消上一轮配队计算"){
 const abortError=new Error(reasonMessage)
 abortError.name="AbortError"
+for(const job of localJobs){
+if(kind&&job.kind!==kind)continue
+job.cancelled=abortError
+job.reject?.(abortError)
+localJobs.delete(job)
+}
 let cancelledAny=false
 for(const[reqId,pendingSlot]of Array.from(pendingRequests.entries())){
 if(kind&&pendingSlot.kind!==kind)continue
@@ -23001,21 +24515,86 @@ namesSent=false
 }
 }
 
+// 游戏页面不允许开后台线程时：改在页面里分段算，每算约 10 毫秒让出一次
+let threadsBlocked=false
+const localJobs=new Set()
+let lastPauseAt=0
+let localTurn=Promise.resolve()
+function yieldToPage(){
+return new Promise(resolve=>{
+if(typeof targetWindow.MessageChannel==="function"){
+const ch=new targetWindow.MessageChannel()
+ch.port1.onmessage=()=>{
+ch.port1.close()
+resolve()
+}
+ch.port2.postMessage(0)
+}else targetWindow.setTimeout(resolve,0)
+})
+}
+async function pauseIfBusy(){
+if(performance.now() - lastPauseAt<10)return
+await yieldToPage()
+lastPauseAt=performance.now()
+}
+function makeLocalEvaluator(gameData,job){
+const contexts=new Map()
+return async spec=>{
+let prepared=contexts.get(spec.ctx.id)
+if(!prepared)contexts.set(spec.ctx.id,prepared=sharedMods.teambuilder.prepareEvalContext(gameData,spec.ctx))
+const best=spec.known.slice().sort((a,b)=>b - a)
+const out=[]
+for(let i=0;i<spec.teams.length;i++){
+await pauseIfBusy()
+if(job.cancelled)throw job.cancelled
+const extra=spec.extra?spec.extra[i]:0
+let base=spec.cutoff
+if(spec.keep&&best.length>=spec.keep&&best[spec.keep - 1]>base)base=best[spec.keep - 1]
+const r=sharedMods.teambuilder.runEvalJob(gameData,spec.ctx,prepared,spec.teams[i],spec.off,spec.runs,base> -1e17?base + extra: -1e18,spec.stats)
+out.push(r)
+if(spec.keep&&!r.aborted){
+best.push(spec.objective(r) - extra)
+best.sort((a,b)=>b - a)
+if(best.length>spec.keep)best.length=spec.keep
+}
+}
+return out
+}
+}
 function runViaMainThread(payload){
+const job={kind:payload.kind||"default",cancelled:null,reject:null}
+localJobs.add(job)
+const usesCoop=payload.action!=="recommend"||String(payload.recommendReq?.mode||"recommend")!=="recommend"
 return new Promise((resolve,reject)=>{
-targetWindow.setTimeout(()=>{
+job.reject=reject
+targetWindow.setTimeout(async()=>{
+let turnDone=null
 try{
+if(usesCoop){
+// 这几种计算共用一个暂停口，一次只跑一个，取消才能停对
+const before=localTurn
+localTurn=new Promise(done=>{
+turnDone=done
+})
+await before
+if(job.cancelled)throw job.cancelled
+sharedMods.side_modes.coop.pause=async()=>{
+await pauseIfBusy()
+if(job.cancelled)throw job.cancelled
+}
+}
 const gameData=ensureMainGameData()
+const evaluateLocal=makeLocalEvaluator(gameData,job)
 const startTimeMs=typeof performance!=="undefined"&&performance.now?performance.now():Date.now()
 if(payload.action==="evaluate_ug_start"){
-const ugAdvice=sharedMods.team_rec_core.evaluateUndergroundStartFloors(gameData,payload.ugEvalReq)
+const ugAdvice=await sharedMods.team_rec_core.evaluateUndergroundStartFloorsCo(gameData,payload.ugEvalReq)
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - startTimeMs
 resolve({ok:true,action:"evaluate_ug_start",ugAdvice,elapsedMs})
 return
 }
 if(payload.action==="plan_underground"){
 const onProgress=typeof payload.onProgress==="function"?payload.onProgress:null
-const ugPlan=sharedMods.team_rec_core.planUndergroundExpeditions(gameData,payload.ugPlanReq,{
+const ugPlan=await sharedMods.team_rec_core.planUndergroundExpeditionsCo(gameData,payload.ugPlanReq,{
 moveNamesZh:payload.moveNamesZh||{},
 onProgress
 })
@@ -23025,7 +24604,7 @@ return
 }
 if(payload.action==="evaluate_bans"){
 const banAlert=payload.sideModeReq
-?sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlert(gameData,payload.sideModeReq,payload.recResult||null,payload.liveBansByUid||{},payload.moveNamesZh||{},{
+?await sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gameData,payload.sideModeReq,payload.recResult||null,payload.liveBansByUid||{},payload.moveNamesZh||{},{
 ...(payload.compareRuns!=null?{runs:payload.compareRuns}:{}),
 seed:payload.seed||42
 })
@@ -23046,7 +24625,7 @@ const onProgress=typeof payload.onProgress==="function"?payload.onProgress:null
 const requestMode=String(recommendRequest?.mode||"recommend")
 if(requestMode==="recommend"){
 onProgress?.({pct:5,label:"搜索候选阵容"})
-const result=sharedMods.teambuilder.recommendFromRequest(gameData,recommendRequest,{onProgress})
+const result=await sharedMods.teambuilder.recommendFromRequestAsync(gameData,recommendRequest,{onProgress},evaluateLocal)
 const topRecommendation=result?.recommendations?.[0]||null
 const boxWinRate=topRecommendation?Number(topRecommendation.win_rate)||0:0
 const needsGlobalFallback=Boolean(boxWinRate<lowWinThreshold&&globalRecommendRequest?.candidate_pool?.length)
@@ -23072,13 +24651,13 @@ optSim:topRecommendation.sim||null
 let globalResult=null
 if(needsGlobalFallback){
 onProgress?.({pct:95,label:"当前胜率偏低，正在计算全局参考阵容"})
-globalResult=sharedMods.teambuilder.recommendFromRequest(gameData,(top=>top&&top.team&&top.team.length&&globalRecommendRequest.growth?{...globalRecommendRequest,base_hint:top.team.map(m=>({uid:m.uid,id:m.id,level:m.orig_level||m.level,rank:m.orig_rank!=null?m.orig_rank:m.rank||0,ban:m.ban||[]}))}:globalRecommendRequest)(topRecommendation),{
+globalResult=await sharedMods.teambuilder.recommendFromRequestAsync(gameData,(top=>top&&top.team&&top.team.length&&globalRecommendRequest.growth?{...globalRecommendRequest,base_hint:top.team.map(m=>({uid:m.uid,id:m.id,level:m.orig_level||m.level,rank:m.orig_rank!=null?m.orig_rank:m.rank||0,ban:m.ban||[]}))}:globalRecommendRequest)(topRecommendation),{
 onProgress:info=>{
 const globalPercent=95 + Math.round((Number(info?.pct)||0)*0.04)
 const globalLabel=info?.label?`全局参考：${info.label}`:"正在计算全局参考阵容"
 onProgress?.({pct:globalPercent,label:globalLabel})
 }
-})
+},evaluateLocal)
 }
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - startTimeMs
 resolve({ok:true,action:"recommend",result,banAlert,globalResult,elapsedMs})
@@ -23087,14 +24666,14 @@ return
 
 onProgress?.({pct:12,label:"构建模式模拟参数"})
 onProgress?.({pct:35,label:"正在搜索推荐阵容"})
-const result=sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
+const result=requestMode==="recommend_underground"?await sharedMods.side_modes.recommendUndergroundFromRequestCo(gameData,recommendRequest,{onProgress}):sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
 const topRaidWinRate=requestMode==="recommend_raid"?Number(result?.recommendations?.[0]?.win_rate)||0:1
 const needsGlobalFallback=Boolean(requestMode==="recommend_raid"&&topRaidWinRate<lowWinThreshold&&globalRecommendRequest?.candidate_pool?.length)
 onProgress?.({pct:needsGlobalFallback?93:94,label:"校验变化技收益"})
-const banAlert=sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlert(gameData,recommendRequest,result,payload.liveBansByUid||{},payload.moveNamesZh||{},{seed:recommendRequest.seed||42})
+const banAlert=await sharedMods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gameData,recommendRequest,result,payload.liveBansByUid||{},payload.moveNamesZh||{},{seed:recommendRequest.seed||42})
 if(requestMode==="recommend_underground"){
 onProgress?.({pct:97,label:"评估最优起始层与预计耗时"})
-sharedMods.team_rec_core.attachUndergroundAdviceToResult(gameData,recommendRequest,result,{
+await sharedMods.team_rec_core.attachUndergroundAdviceToResultCo(gameData,recommendRequest,result,{
 banAlert,
 liveBansByUid:payload.liveBansByUid||{}
 })
@@ -23108,6 +24687,9 @@ const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.n
 resolve({ok:true,action:"recommend",result,banAlert,globalResult,elapsedMs})
 }catch(err){
 reject(err)
+}finally{
+localJobs.delete(job)
+turnDone?.()
 }
 },0)
 })
@@ -23123,7 +24705,7 @@ touchHelpers()
 }
 return new Promise((resolve,reject)=>{
 const reqId=nextRequestId++
-pendingRequests.set(reqId,{kind:wirePayload.kind||"default",onProgress,resolve,reject})
+pendingRequests.set(reqId,{kind:wirePayload.kind||"default",onProgress,resolve,reject,payload})
 const workerMessage={...wirePayload,reqId}
 if(!packSent){
 workerMessage.packJson=packJson
@@ -23162,6 +24744,9 @@ targetWindow?.addEventListener?.("pagehide",handlePageHide)
 return{
 getMainGameData:ensureMainGameData,
 cancelPending,
+isThreadless(){
+return threadsBlocked
+},
 runRecommend(payload){
 return callWorker({...payload,action:"recommend"})
 },
@@ -27439,6 +29024,10 @@ cell.theory=[]
 plan.push({tier,cell,key:"theory",req:theoryReqs[tier],want:2,mix:true,block:[],hint:null})
 }
 plan.push({tier,cell,key:"alts",req:ready?plainReqs[tier]:maxReqs[tier],want:theoryReqs[tier]?2:4,mix:!ready,block:ready?[idsOf(cell.rec)]:[],hint:ready?null:cell.rec.team.map(m=>({uid:m.uid,id:m.id,level:m.level,rank:m.rank||0,ban:m.ban||[]}))})
+}
+if(bridge.isThreadless()&&!megaChip.open){
+megaChip.sig=""
+return
 }
 for(const job of plan){
 const{tier,cell,key,req:baseReq,want}=job
