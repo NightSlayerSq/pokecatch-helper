@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.10
+// @version      2.36.3.11
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -10,6 +10,8 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        unsafeWindow
+// @downloadURL  https://github.com/NightSlayerSq/pokecatch-helper/raw/main/pokecatch-helper-friends.user.js
+// @updateURL    https://github.com/NightSlayerSq/pokecatch-helper/raw/main/pokecatch-helper-friends.user.js
 // ==/UserScript==
 // prettier-ignore
 ;(() => {
