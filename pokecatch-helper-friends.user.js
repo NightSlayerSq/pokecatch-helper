@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.6
+// @version      2.36.3.7
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -7264,15 +7264,15 @@ for(let i=0;i<byB.length&&added<perB&&shortlist.length<slCap;i++){if(pushSlCappe
 }
 }
 for(let i=0;i<byOverall.length&&shortlist.length<slCap;i++)pushSlCapped(byOverall[i],false)
-if(constraints.maxLegends>=0||constraints.maxMegas>=0){const regTarget=Math.max(targetTeamSize,12)
+if(constraints.maxLegends>=0||constraints.maxMegas>=0||constraints.maxLent>=0){const regTarget=Math.max(targetTeamSize,12)
 let regCount=0
 for(let i=0;i<shortlist.length;i++){const sp=gd.getSpecies(cleanPool[shortlist[i]].id)
-if(sp&&!sp.isLegendOrMythical()&&!sp.isMega)regCount +=1
+if(sp&&!sp.isLegendOrMythical()&&!sp.isMega&&!isLentUid(cleanPool[shortlist[i]].uid))regCount +=1
 }
 if(regCount<regTarget){for(let i=0;i<byOverall.length&&regCount<regTarget;i++){const idx=byOverall[i]
 if(inShortlist.has(idx))continue
 const sp=gd.getSpecies(cleanPool[idx].id)
-if(!sp||sp.isLegendOrMythical()||sp.isMega)continue
+if(!sp||sp.isLegendOrMythical()||sp.isMega||isLentUid(cleanPool[idx].uid))continue
 inShortlist.add(idx)
 shortlist.push(idx)
 regCount +=1
@@ -7669,9 +7669,15 @@ poolTeams.length=0
 for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 }
 const refineLimit=poolTeams.length
+let provenPerfect=false
+if(!speedFarm&&!growth&&params.topK===1&&poolTeams.length&&poolTeams[0].team.length>=targetTeamSize&&poolTeams[0].sim&&poolTeams[0].sim.win_rate>=1.0&&poolTeams[0].sim.stall_rate<=0.0){const[,proof]=yield*evalTeamStep(poolTeams[0].team,760,300)
+provenPerfect=proof.win_rate>=1.0&&proof.stall_rate<=0.0
+if(provenPerfect)poolTeams.length=1
+}
 const occupiedSigs=new Set()
 const preservedSnapshots=[]
-for(let pi=0;pi<refineLimit;pi++){if(!speedFarm&&pi>0&&params.topK===1&&params.beamWidth<=1&&poolTeams[0].sim.win_rate>=0.99&&poolTeams[0].sim.stall_rate<=0.0){break
+for(let pi=0;pi<refineLimit;pi++){if(provenPerfect)break
+if(!speedFarm&&pi>0&&params.topK===1&&params.beamWidth<=1&&poolTeams[0].sim.win_rate>=0.99&&poolTeams[0].sim.stall_rate<=0.0){break
 }
 if(!speedFarm&&pi>0&&params.beamWidth>1&&poolTeams[0].sim.win_rate>=1.0&&poolTeams[0].sim.stall_rate<=0.0&&evalRuns>=48){break
 }
@@ -8800,7 +8806,7 @@ const push=(team,kind)=>{
 const p=payOf(team)
 if(p)trials.push({team,p,f:fee(p),kind})
 }
-for(let i=0;i<size;i++){
+for(let i=0;i<cur.length;i++){
 const m=cur[i]
 for(const t of[...targetsOf(m),originOf(m)]){
 if(t.level===m.level&&t.rank===m.rank)continue
@@ -8869,10 +8875,10 @@ const alt=(yield* recommendTeamsGen(gd,battles,gauntlet,grown,constraints,{...sp
 if(alt&&baseWin<=0&&alt.sim.win_rate<=0&&alt.sim.avg_enemy_remaining_hp_pct>0.25)return{team:baseTeam,steps:[],startRate:0,runsUsed}
 if(alt){
 let team=alt.team.map(cloneMonSpec)
-for(let guard=0;guard<size&&!payOf(team);guard++){
+for(let guard=0;guard<team.length&&!payOf(team);guard++){
 let worst= -1
 let worstScore= -1e18
-for(let i=0;i<size;i++){
+for(let i=0;i<team.length;i++){
 const o=originOf(team[i])
 if(o.level===team[i].level&&o.rank===team[i].rank)continue
 const cost=payGrowthPlan(gd,[team[i]],res)
@@ -8902,7 +8908,7 @@ if(!best)return null
 // 把等级压到刚好够用
 let team=best.team
 let val=evalTeam(team,2400,400)[0] - fee(payOf(team))
-for(let i=0;i<size;i++){
+for(let i=0;i<team.length;i++){
 const o=originOf(team[i])
 if(team[i].rank!==o.rank||team[i].level<=o.level)continue
 for(const frac of[0.2,0.4,0.6,0.8]){
@@ -8921,7 +8927,7 @@ break
 // 给出先后顺序：每一步都选当下最划算的
 const pay=payOf(team)
 const grownIdx=[]
-for(let i=0;i<size;i++){
+for(let i=0;i<team.length;i++){
 const o=originOf(team[i])
 if(team[i].level!==o.level||team[i].rank!==o.rank)grownIdx.push(i)
 }
@@ -11139,6 +11145,10 @@ roster.push(e.spec)
 const screenRuns=deep?6:5
 const optRuns=deep?18:12
 const optLimit=Math.min(roster.length,20)
+if(useGrowth)for(let i=20;i<roster.length;i++){const m=roster[i]
+if(m.origLevel>=1)m.level=m.origLevel
+if(m.origRank>=0)m.rank=m.origRank
+}
 const weekFloorDeck=weekKey?new Map():null
 const evalTowerMetrics=(box,rcnt)=>
 simulateTowerSpecs(gd,box,{allyShinyBonus,preserveFirstN,maxDex,maxFloor,autoSwitch,isNight,runs:rcnt,seed:seed + 41,weekKey,weekFloorDeck
@@ -13724,6 +13734,10 @@ roster.push(e.spec)
 const screenRuns=deep?6:5
 const optRuns=deep?18:12
 const optLimit=Math.min(roster.length,20)
+if(useGrowth)for(let i=20;i<roster.length;i++){const m=roster[i]
+if(m.origLevel>=1)m.level=m.origLevel
+if(m.origRank>=0)m.rank=m.origRank
+}
 const weekFloorDeck=weekKey?new Map():null
 const evalTowerMetrics=async (box,rcnt)=>
 (await twSpecsCo(gd,box,{allyShinyBonus,preserveFirstN,maxDex,maxFloor,autoSwitch,isNight,runs:rcnt,seed:seed + 41,weekKey,weekFloorDeck
@@ -17924,7 +17938,8 @@ const pool=(plan?req.candidatePool:req.candidate_pool)||[]
 const strong=pool.reduce((n,m)=>n + (m.level>=90?1:0),0)
 const dropLow=!req.growth&&strong>=60
 const text=JSON.stringify([payload.action,req,Boolean(payload.globalRecommendReq),payload.lowWinThreshold??null,plan?null:payload.liveBansByUid],(k,v)=>{
-if(k==="xp"||k==="seed_teams"||k==="base_hint"||k==="excluded_uids"||k==="exclusionCounts")return undefined
+if(k==="xp")return req.growth&&v?Math.floor(v / 20000):undefined
+if(k==="seed_teams"||k==="base_hint"||k==="excluded_uids"||k==="exclusionCounts")return undefined
 if(dropLow&&(k==="candidate_pool"||k==="candidatePool"))return v.filter(m=>m.level>=70)
 if(k==="idleBays")return v.map(b=>[b.bay,b.themeKey,b.themeTypes,Boolean(b.ignored),Boolean(b.locked),b.locked?b.lockedTeam:0])
 if(k==="liveBansByUid"||(v&&v===payload.liveBansByUid))return Object.entries(v).filter(x=>x[1]?.length)
