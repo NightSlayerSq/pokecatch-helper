@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch辅助工具
 // @namespace    https://pokecatch-online.app/
-// @version      2.36.3.3
+// @version      2.36.3.4
 // @description  无
 // @license      MIT
 // @match        https://pokecatch-online.app/*
@@ -10629,7 +10629,7 @@ const prepareUgEnemy=(foeId,flv,sm,foeRank,suffixId,F,isGuard=false)=>{
 if(canGainUgXp&&!suffixId&&wpb.matchupTable){
 const E=UG_SEG_ENEMIES
 const enemySig=`${isNight?1:0}:${allyShinyBonus}:${team.length}`
-if(E.gd!==gd||E.sig!==enemySig||E.map.size>60000){
+if(E.gd!==gd||E.sig!==enemySig||E.map.size>20000){
 E.gd=gd
 E.sig=enemySig
 E.map=new Map()
@@ -10818,7 +10818,7 @@ return true
 }
 const E=UG_SEG_ENEMIES
 const enemySig=`${isNight?1:0}:${allyShinyBonus}:${team.length}`
-if(E.gd!==gd||E.sig!==enemySig||E.map.size>60000){
+if(E.gd!==gd||E.sig!==enemySig||E.map.size>20000){
 E.gd=gd
 E.sig=enemySig
 E.map=new Map()
@@ -12502,7 +12502,7 @@ team[i]=tmp
 }
 if(useGrowth){emitProgress(86,"收敛地下探险最低养成投入")
 const trimRuns=Math.max(optRuns,32)
-(await trimSideModeGrowthCo(gd,team,growth,async t=>(await evalUgMetrics(t,trimRuns,29)),(cand,peak,stepUnits)=>{const cGuar=0.5*(cand.p15_floor + cand.p20_floor)
+;(await trimSideModeGrowthCo(gd,team,growth,async t=>(await evalUgMetrics(t,trimRuns,29)),(cand,peak,stepUnits)=>{const cGuar=0.5*(cand.p15_floor + cand.p20_floor)
 const pGuar=0.5*(peak.p15_floor + peak.p20_floor)
 return cGuar>=pGuar - 3.0&&cand.avg_floor>=peak.avg_floor - Math.max(2.0,1.2*stepUnits)
 }
@@ -12562,6 +12562,488 @@ team[i].level=bestLv<=savedLv?bestLv:savedLv
 }
 }
 }
+async function twSpecsCo(gd,rawBoxInput,params,fullOutput=true){const allyShinyBonus=params.allyShinyBonus?? -1.0
+const rawBox=rawBoxInput.map(m=>{const c=cloneMonSpec(m)
+c.level=Math.min(100,c.level)
+return c
+})
+if(!rawBox.length)throw new Error("simulate_tower requires non-empty 'box'")
+const preserveFirstN=Math.max(0,Math.trunc(params.preserveFirstN??0))
+const entries=[]
+for(let i=0;i<rawBox.length;i++){const m=rawBox[i]
+const sp=resolveSpecies(gd,m.id)
+if(!sp||sp.unique)continue
+const gkey=sp.singleGroup>0?sp.singleGroup:m.id
+entries.push({spec:m,statSum:calcSixStatTotal(gd,m,allyShinyBonus),groupKey:gkey,isPrefix:i<preserveFirstN,origIdx:i
+})
+}
+entries.sort((a,b)=>{if(a.isPrefix!==b.isPrefix)return a.isPrefix? -1:1
+if(a.isPrefix&&b.isPrefix)return a.origIdx - b.origIdx
+return b.statSum - a.statSum
+})
+const groupFormsMap=new Map()
+for(const m of rawBox){const sp=resolveSpecies(gd,m.id)
+const gkey=sp&&sp.singleGroup>0?sp.singleGroup:m.id
+if(gkey===493){let set=groupFormsMap.get(gkey)
+if(!set){set=new Set()
+groupFormsMap.set(gkey,set)
+}
+set.add(m.id)
+for(const fid of m.forms)set.add(fid)
+}
+}
+const sortedFormsMap=new Map()
+for(const[gk,set]of groupFormsMap){sortedFormsMap.set(gk,Array.from(set).sort((a,b)=>a - b)
+)
+}
+const roster=[]
+const rosterSums=[]
+const rosterForms=[]
+const seenGrp=new Set()
+const seenSourceUid=new Set()
+for(const e of entries){if(e.spec.sourceUid&&seenSourceUid.has(e.spec.sourceUid))continue
+if(!seenGrp.has(e.groupKey)){seenGrp.add(e.groupKey)
+if(e.spec.sourceUid)seenSourceUid.add(e.spec.sourceUid)
+roster.push(e.spec)
+rosterSums.push(e.statSum)
+const gf=sortedFormsMap.get(e.groupKey)
+rosterForms.push(gf&&gf.length>1?gf:null)
+}
+}
+const maxDex=params.maxDex??721
+const maxFloor=Math.min(500,Math.max(10,Math.trunc(params.maxFloor??500)))
+const startFloor=Math.min(maxFloor,Math.max(1,Math.trunc(params.startFloor??1)))
+const autoSwitch=params.autoSwitch!=null?Boolean(params.autoSwitch):true
+const isNight=Boolean(params.isNight)
+const runs=Math.max(1,Math.trunc(params.runs??100))
+const seed=Math.trunc(params.seed??42)
+const weekKey=params.weekKey||""
+const pairPoolCache=new Array(18*18).fill(null)
+const pairBossCache=new Array(18*18).fill(null)
+const kFallbackDex=[151,251,386,493,649,721]
+const getPairCands=(t1Idx,t2Idx,isBoss)=>{const key=t1Idx*18 + t2Idx
+if(!pairPoolCache[key]){let curDex=maxDex
+let vec=[]
+while(true){vec=[]
+for(const pid of gd.allSpeciesIds){const sp=resolveSpecies(gd,pid)
+if(sp&&isFinalNonLegendInDex(gd,sp,1,curDex)&&(sp.hasType(t1Idx)||sp.hasType(t2Idx))){vec.push(pid)
+}
+}
+if(vec.length)break
+let nextDex= -1
+for(const sd of kFallbackDex){if(sd>curDex){nextDex=sd
+break
+}
+}
+if(nextDex<0)break
+curDex=nextDex
+}
+vec.sort((a,b)=>a - b)
+let bossVec=vec.slice()
+if(bossVec.length>8){bossVec.sort((a,b)=>speciesBst(resolveSpecies(gd,b)) - speciesBst(resolveSpecies(gd,a)))
+bossVec.length=8
+}
+pairPoolCache[key]=vec
+pairBossCache[key]=bossVec
+}
+return isBoss?pairBossCache[key]:pairPoolCache[key]
+}
+const fbTpl=parseBattleSpec(gd,{kind:"trainer",region:"",is_night:isNight,level_cap:100,auto_switch:autoSwitch,heal_before:false,ally_shiny_bonus:allyShinyBonus>=0.0?allyShinyBonus:null,enemies:[{id:1,level:50}]
+})
+const pbTpl=prepareBattle(gd,fbTpl)
+const pb=clonePreparedBattleShallow(pbTpl)
+pb.spec=cloneBattleSpecForMutation(pbTpl.spec)
+const maxCycles=Math.trunc((maxFloor - 1) / 90) + 1
+let cycleShuffles=new Array(maxCycles)
+const buildCycleShuffles=wk=>{for(let c=0;c<maxCycles;c++){const shufRng=new ParkMillerRng(jsFnv1a(`${wk}|${c}`))
+cycleShuffles[c]=pmShuffle(TOWER_SEQ18,shufRng)
+}
+}
+const weekFloorDeck=params.weekFloorDeck||(weekKey?new Map():null)
+const prepareTowerFloor=(F,wk,setId)=>{if(weekKey&&weekFloorDeck){const cached=weekFloorDeck.get(F)
+if(cached){if(setId){pb.spec.id=`tower_F${F}`
+}
+pb.spec.enemies=cached.enemies
+pb.enemyInit=cached.enemyInit
+pb.initSlots=cached.initSlots
+pb.initEnemyHpMult=cached.initEnemyHpMult
+pb.hasEnemyCache=true
+pb.allyInit=[]
+pb.matchupTable=null
+pb.hasTeamCache=false
+return cached.theme
+}
+}
+const cycle=Math.trunc((F - 1) / 90)
+const shuffled=cycleShuffles[cycle]
+const pairIdx=Math.trunc(((F - 1)%90) / 10)
+const t1Idx=shuffled[2*pairIdx]
+const t2Idx=shuffled[2*pairIdx + 1]
+const isBoss=F%10===0
+const flRng=new ParkMillerRng(jsFnv1a(`${wk}|floor|${F}`))
+const cands=getPairCands(t1Idx,t2Idx,isBoss)
+if(!cands.length){throw new Error(`Empty Battle Tower enemy pool for theme ${TOWER_TYPE_NAMES[t1Idx]}/${TOWER_TYPE_NAMES[t2Idx]}`)
+}
+const picked=pmShuffle(cands,flRng)
+if(picked.length>3)picked.length=3
+const flv=Math.min(100,towerBaseLevel(F) + (isBoss?3:0))
+const pts=towerRankPts(F,isBoss)
+const nFoes=picked.length
+const capPts=Math.min(pts,nFoes*5)
+const smult=1.0 + 0.1*Math.max(0,pts - nFoes*5)
+if(setId)pb.spec.id=`tower_F${F}`
+const enemies=new Array(nFoes)
+for(let i=0;i<nFoes;i++){const e=makeBlankMonSpec(picked[i],flv)
+e.rank=nFoes>0?Math.trunc(capPts / nFoes) + (i<capPts%nFoes?1:0):0
+e.statMult=smult
+enemies[i]=e
+}
+pb.spec.enemies=enemies
+buildEnemyCacheForPreparedBattle(gd,pb)
+pb.allyInit=[]
+pb.matchupTable=null
+pb.hasTeamCache=false
+const theme=[TOWER_TYPE_NAMES[t1Idx],TOWER_TYPE_NAMES[t2Idx]]
+if(weekKey&&weekFloorDeck&&pb.hasEnemyCache){weekFloorDeck.set(F,{enemies,enemyInit:pb.enemyInit,initSlots:pb.initSlots,initEnemyHpMult:pb.initEnemyHpMult,theme
+})
+}
+return theme
+}
+const calcCumulativeBp=floorCleared=>{let bp=0
+for(let f=1;f<=floorCleared;f++){bp +=5
+if(f%10===0){bp +=20
+const stepK=Math.trunc(f / 10)
+bp +=(f>=110?20:15)*stepK
+}
+}
+return bp
+}
+const clearedFloors=new Int32Array(runs)
+let sumBp=0.0
+const rosterAppearances=new Float64Array(roster.length)
+const rosterDmg=new Float64Array(roster.length)
+const baseBoxRt=[]
+initAllyRuntimes(gd,roster,100,false,baseBoxRt,false,0,allyShinyBonus)
+for(let i=0;i<baseBoxRt.length&&i<rosterForms.length;i++){const flist=rosterForms[i]
+if(flist&&flist.length>1){baseBoxRt[i].towerPlateForms=flist.slice(0,20)
+}
+}
+if(weekKey)buildCycleShuffles(weekKey)
+const buildTowerFloorElig=(boxRt,F)=>{const baseLv=towerBaseLevel(F)
+const minLv=baseLv - 10
+const capLv=gd.cfg.towerAbove>=0?baseLv + gd.cfg.towerAbove:1e9
+const onLevel=[]
+const overLevel=[]
+for(let i=0;i<boxRt.length;i++){const rt=boxRt[i]
+if(rt.hp>0&&rt.spec.level>=minLv){if(rt.spec.level<=capLv)onLevel.push(i)
+else overLevel.push(i)
+}
+}
+if(overLevel.length>1){overLevel.sort((a,b)=>{const lvDiff=boxRt[a].spec.level - boxRt[b].spec.level
+if(lvDiff!==0)return lvDiff
+const sDiff=rosterSums[a] - rosterSums[b]
+if(sDiff!==0)return sDiff
+return a - b
+})
+}
+return{minLv,eligIndices:onLevel.concat(overLevel)}
+}
+const party=[]
+for(let r=0;r<runs;r++){
+await coopPause()
+const wk=weekKey||`sim_wk_${seed}_${r}`
+if(!weekKey)buildCycleShuffles(wk)
+const rng=new Rng(seed,r)
+const boxRt=baseBoxRt.map(cloneRuntime)
+let highest=startFloor - 1
+for(let F=startFloor;F<=maxFloor;F++){const{eligIndices}=buildTowerFloorElig(boxRt,F)
+if(!eligIndices.length)break
+party.length=0
+for(let k=0;k<eligIndices.length;k++){const rt=boxRt[eligIndices[k]]
+rt.slotIdx=k
+rt.cacheIdx= -1
+party.push(rt)
+}
+prepareTowerFloor(F,wk,false)
+const bo=runBattleInplace(gd,pb,party,rng,fullOutput,null,6)
+for(let k=0;k<eligIndices.length;k++){const bi=eligIndices[k]
+const m=party[k]
+m.lost=0
+m.dotByAlly= -1
+if(m.hp<=0)m.missPity=false
+if(fullOutput&&k<bo.monStats.length){if(bo.monStats[k].appeared)rosterAppearances[bi] +=1.0
+rosterDmg[bi] +=bo.monStats[k].damageDealt
+}
+}
+if(!bo.won)break
+highest=F
+}
+clearedFloors[r]=highest
+sumBp +=calcCumulativeBp(highest)
+}
+const sortedFl=Array.from(clearedFloors).sort((a,b)=>a - b)
+let sumFl=0
+for(let r=0;r<runs;r++)sumFl +=clearedFloors[r]
+const avgFl=sumFl / runs
+const p10Fl=sortedFl[Math.trunc(runs*0.1)]
+const p15Fl=sortedFl[Math.trunc(runs*0.15)]
+const p20Fl=sortedFl[Math.trunc(runs*0.2)]
+const p50Fl=sortedFl[Math.trunc(runs*0.5)]
+const p90Fl=sortedFl[Math.min(runs - 1,Math.trunc(runs*0.9))]
+if(!fullOutput){return{avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,avg_bp:sumBp / runs
+}
+}
+let repR=0
+let bestD=1e9
+for(let r=0;r<runs;r++){const d=Math.abs(clearedFloors[r] - avgFl)
+if(d<bestD){bestD=d
+repR=r
+}
+}
+const timeline=[]
+let wipeTrace=null
+{const wk=weekKey||`sim_wk_${seed}_${repR}`
+buildCycleShuffles(wk)
+const rng=new Rng(seed,repR)
+const boxRt=baseBoxRt.map(cloneRuntime)
+let prevActive=[]
+for(let F=startFloor;F<=maxFloor;F++){const{minLv,eligIndices}=buildTowerFloorElig(boxRt,F)
+if(!eligIndices.length)break
+const party=new Array(eligIndices.length)
+for(let k=0;k<eligIndices.length;k++){const bi=eligIndices[k]
+const m=cloneRuntime(boxRt[bi])
+m.slotIdx=k
+m.cacheIdx= -1
+party[k]=m
+}
+const isWipeFloor=F===clearedFloors[repR] + 1
+const theme=prepareTowerFloor(F,wk,isWipeFloor)
+const bt=isWipeFloor?{healed_before:F===1&&startFloor===1}:null
+const bo=runBattleInplace(gd,pb,party,rng,false,bt,6)
+const koIds=[]
+for(let k=0;k<eligIndices.length;k++){const bi=eligIndices[k]
+if(boxRt[bi].hp>0&&party[k].hp<=0)koIds.push(roster[bi].id)
+if(party[k].spec.id!==boxRt[bi].spec.id){boxRt[bi].spec={...boxRt[bi].spec,id:party[k].spec.id}
+boxRt[bi].sp=party[k].sp
+boxRt[bi].stats=party[k].stats
+boxRt[bi].maxHp=party[k].maxHp
+}
+boxRt[bi].hp=party[k].hp
+boxRt[bi].status=party[k].status
+boxRt[bi].sleep=party[k].sleep
+boxRt[bi].bit=party[k].bit
+boxRt[bi].stCap=party[k].stCap
+boxRt[bi].missPity=party[k].hp>0?party[k].missPity:false
+}
+const startParty=eligIndices.slice(0,Math.min(eligIndices.length,6))
+let rosterChanged=startParty.length!==prevActive.length
+if(!rosterChanged){for(let k=0;k<startParty.length;k++){if(startParty[k]!==prevActive[k]){rosterChanged=true
+break
+}
+}
+}
+if(F===startFloor||F%10===0||koIds.length||!bo.won||rosterChanged){let reserveAlive=0
+for(const m of boxRt)if(m.hp>0&&m.spec.level>=minLv)reserveAlive++
+timeline.push({floor:F,boss:F%10===0,theme,won:bo.won,rounds:bo.rounds,party:startParty.map(bi=>roster[bi].id),enemies:pb.spec.enemies.map(e=>e.id),fainted:koIds,alive_box:reserveAlive
+})
+}
+prevActive=startParty
+if(!bo.won){if(isWipeFloor)wipeTrace=bt
+break
+}
+}
+}
+const druns=runs
+const milestones={}
+for(const mf of[40,50,70,75,80,90,100,120,150,160,180,200,250,300,350,400,500]){if(mf<=maxFloor){let cnt=0
+for(let i=0;i<runs;i++)if(clearedFloors[i]>=mf)cnt++
+milestones[`F${mf}`]=cnt / druns
+}
+}
+const topRoster=[]
+const topLim=Math.min(roster.length,20)
+for(let i=0;i<topLim;i++){topRoster.push({...monSpecToJson(roster[i]),order:i + 1,stat_total:rosterSums[i],avg_floors_played:rosterAppearances[i] / druns,avg_damage:rosterDmg[i] / druns
+})
+}
+let lv90Count=0
+for(const m of roster)if(m.level>=90)lv90Count++
+return{mode:"simulate_tower",roster_count:roster.length,lv90_plus_count:lv90Count,start_floor:startFloor,runs,avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,avg_bp:sumBp / druns,milestones,top_roster:topRoster,timeline,wipe_replay:wipeTrace
+}
+}
+async function twReqCo(gd,req){const rawBox=[]
+if(Array.isArray(req.box)){for(const item of req.box){const ms=parseMonSpec(gd,item,100,true)
+ms.level=Math.min(100,ms.level)
+if(resolveSpecies(gd,ms.id))rawBox.push(ms)
+}
+}
+if(!rawBox.length)throw new Error("simulate_tower requires non-empty 'box'")
+return twSpecsCo(gd,rawBox,{allyShinyBonus:req.ally_shiny_bonus!=null?Number(req.ally_shiny_bonus): -1.0,preserveFirstN:Math.max(0,Math.trunc(Number(req.preserve_first_n??0))),maxDex:req.max_dex!=null?Math.trunc(Number(req.max_dex)):721,maxFloor:Math.min(500,Math.max(10,req.max_floor!=null?Math.trunc(Number(req.max_floor)):500)),startFloor:Math.max(1,Math.trunc(Number(req.start_floor??1))),autoSwitch:req.auto_switch!=null?Boolean(req.auto_switch):true,isNight:Boolean(req.is_night),runs:Math.max(1,Math.trunc(Number(req.runs??100))),seed:Math.trunc(Number(req.seed??42)),weekKey:typeof req.week_key==="string"?req.week_key:""
+},true
+)
+}
+async function recommendTowerFromRequestCo(gd,req,opts=null){const emitProgress=makeSideProgressEmitter(opts)
+emitProgress(15,"筛选对战塔主力阵容")
+const maxDex=req.max_dex!=null?Math.trunc(Number(req.max_dex)):721
+const maxFloor=Math.min(500,Math.max(10,req.max_floor!=null?Math.trunc(Number(req.max_floor)):500))
+const autoSwitch=req.auto_switch!=null?Boolean(req.auto_switch):true
+const isNight=Boolean(req.is_night)
+const allyShinyBonus=req.ally_shiny_bonus!=null?Number(req.ally_shiny_bonus): -1.0
+const seed=Math.trunc(Number(req.seed??42))
+const weekKey=typeof req.week_key==="string"?req.week_key:""
+const optimizeBans=req.optimize_bans!=null?Boolean(req.optimize_bans):true
+const statusBansOnly=Boolean(req.status_bans_only)
+const deep=isDeepSearch(req)
+const preserveFirstN=Math.max(0,Math.trunc(Number(req.preserve_first_n??0)))
+const finalRuns=readFinalRuns(req,deep?60:40)
+const defaultLevel=req.default_level!=null?Math.trunc(Number(req.default_level)):100
+const growth=parseGrowthOptions(req)
+const useGrowth=growth.allowLevelUp||growth.allowRankUp
+const rawPool=[]
+if(Array.isArray(req.candidate_pool)){for(const item of req.candidate_pool){const m=parseMonSpec(gd,item,defaultLevel,true)
+m.level=Math.min(100,m.level)
+if(!resolveSpecies(gd,m.id))continue
+rawPool.push(m)
+}
+}
+if(!rawPool.length)throw new Error("recommend_tower requires non-empty candidate_pool")
+const raw=[]
+for(const m of rawPool){const sp=resolveSpecies(gd,m.id)
+if(!sp||sp.unique)continue
+if(useGrowth)projectMonGrowthInplace(gd,m,growth,100,0,false)
+raw.push(m)
+}
+const arceusFormsSet=new Set()
+const entries=raw.map(m=>{const sp=resolveSpecies(gd,m.id)
+const gkey=sp&&sp.singleGroup>0?sp.singleGroup:m.id
+if(gkey===493){arceusFormsSet.add(m.id)
+for(const fid of m.forms)arceusFormsSet.add(fid)
+}
+return{spec:m,statSum:calcSixStatTotal(gd,m,allyShinyBonus),gkey}
+})
+entries.sort((a,b)=>b.statSum - a.statSum)
+const sortedArceusForms=Array.from(arceusFormsSet).sort((a,b)=>a - b)
+const roster=[]
+const seenGrp=new Set()
+const seenSourceUid=new Set()
+for(const e of entries){if(e.spec.sourceUid&&seenSourceUid.has(e.spec.sourceUid))continue
+if(!seenGrp.has(e.gkey)){seenGrp.add(e.gkey)
+if(e.spec.sourceUid)seenSourceUid.add(e.spec.sourceUid)
+if(e.gkey===493&&sortedArceusForms.length){e.spec.forms=sortedArceusForms.slice()
+}
+roster.push(e.spec)
+}
+}
+const screenRuns=deep?6:5
+const optRuns=deep?18:12
+const optLimit=Math.min(roster.length,20)
+const weekFloorDeck=weekKey?new Map():null
+const evalTowerMetrics=async (box,rcnt)=>
+(await twSpecsCo(gd,box,{allyShinyBonus,preserveFirstN,maxDex,maxFloor,autoSwitch,isNight,runs:rcnt,seed:seed + 41,weekKey,weekFloorDeck
+},false
+))
+const scoreTower=sr=>0.55*(0.5*(sr.p15_floor + sr.p20_floor)) + 0.45*sr.avg_floor
+let curSc=scoreTower((await evalTowerMetrics(roster,optRuns)))
+if(preserveFirstN>1){emitProgress(48,"优化前排固定槽位顺序")
+const pLim=Math.min(preserveFirstN,roster.length)
+for(let i=0;i<pLim;i++){for(let j=i + 1;j<pLim;j++){const tmp=roster[i]
+roster[i]=roster[j]
+roster[j]=tmp
+const sc=scoreTower((await evalTowerMetrics(roster,optRuns)))
+if(sc>curSc + 0.05){curSc=sc
+}else{roster[j]=roster[i]
+roster[i]=tmp
+}
+}
+}
+}
+if(optimizeBans){emitProgress(62,"优化对战塔前排招式禁用")
+for(let mi=0;mi<optLimit;mi++){if(roster[mi].banMoves.length||roster[mi].banKeys.length){roster[mi].banMoves=[]
+roster[mi].banKeys=[]
+}
+}
+curSc=scoreTower((await evalTowerMetrics(roster,optRuns)))
+let curScreen=scoreTower((await evalTowerMetrics(roster,screenRuns)))
+const banPasses=deep?2:1
+for(let pass=0;pass<banPasses;pass++){let improved=false
+for(let mi=0;mi<optLimit;mi++){const sp=resolveSpecies(gd,roster[mi].id)
+if(!sp)continue
+const lvCap=Math.min(100,roster[mi].level)
+for(let i=sp.learnStatus.length - 1;i>=0;i--){if(sp.learnStatus[i].level>lvCap)continue
+const bidx=sp.learnStatus[i].moveIdx
+if(roster[mi].banMoves.includes(bidx))continue
+roster[mi].banMoves.push(bidx)
+roster[mi].banKeys.push(gd.moves[bidx].key)
+const sc0=scoreTower((await evalTowerMetrics(roster,screenRuns)))
+if(sc0<curScreen - 0.4){roster[mi].banMoves.pop()
+roster[mi].banKeys.pop()
+continue
+}
+const sc=scoreTower((await evalTowerMetrics(roster,optRuns)))
+if(sc>=curSc + 0.25){curSc=sc
+curScreen=sc0
+improved=true
+}else{roster[mi].banMoves.pop()
+roster[mi].banKeys.pop()
+}
+}
+if(pass===1&&deep&&!statusBansOnly&&mi<10){const dmgLearned=[]
+for(const le of sp.learnDamaging){if(le.level<=lvCap&&!roster[mi].banMoves.includes(le.moveIdx))dmgLearned.push(le.moveIdx)
+}
+if(dmgLearned.length>=2){for(const bidx of dmgLearned){if(gd.moves[bidx].effAcc>=95.0)continue
+roster[mi].banMoves.push(bidx)
+roster[mi].banKeys.push(gd.moves[bidx].key)
+const sc0=scoreTower((await evalTowerMetrics(roster,screenRuns)))
+if(sc0<curScreen - 0.4){roster[mi].banMoves.pop()
+roster[mi].banKeys.pop()
+continue
+}
+const sc=scoreTower((await evalTowerMetrics(roster,optRuns)))
+if(sc>=curSc + 0.3){curSc=sc
+curScreen=sc0
+improved=true
+}else{roster[mi].banMoves.pop()
+roster[mi].banKeys.pop()
+}
+}
+}
+}
+}
+if(!improved)break
+}
+}
+if(useGrowth){emitProgress(84,"收敛对战塔最低养成投入")
+const trimRuns=Math.max(optRuns,32)
+const frontCount=Math.min(roster.length,20)
+const front=roster.slice(0,frontCount)
+const tail=roster.slice(frontCount)
+;(await trimSideModeGrowthCo(gd,front,growth,async f=>(await evalTowerMetrics([...f,...tail],trimRuns)),(cand,peak,stepUnits)=>{const cGuar=0.5*(cand.p15_floor + cand.p20_floor)
+const pGuar=0.5*(peak.p15_floor + peak.p20_floor)
+return cGuar>=pGuar - 1.0&&cand.avg_floor>=peak.avg_floor - Math.max(0.8,0.45*stepUnits)
+}
+))
+for(let i=0;i<frontCount;i++)roster[i]=front[i]
+if(preserveFirstN===0){roster.sort((a,b)=>calcSixStatTotal(gd,b,allyShinyBonus) - calcSixStatTotal(gd,a,allyShinyBonus))
+}
+}
+emitProgress(92,"高精度对战塔层数复核")
+const boxArr=roster.map(monSpecToJson)
+const simOut=(await twSpecsCo(gd,roster,{allyShinyBonus,preserveFirstN,maxDex,maxFloor,autoSwitch,isNight,runs:finalRuns,seed,weekKey,weekFloorDeck
+},true
+))
+const topTeam=[]
+for(let i=0;i<roster.length;i++){if(roster[i].level>=40||topTeam.length<6){topTeam.push(boxArr[i])
+if(topTeam.length>=20)break
+}
+}
+return{mode:"recommend_tower",team:topTeam,full_roster_count:roster.length,sim:simOut
+}
+}
+function clearUgCaches(){
+UG_SEG_TEAMS.clear()
+UG_SEG_ENEMIES.map=new Map()
+UG_SEG_ENEMIES.monIds=new Map()
+UG_SEG_ENEMIES.sig=""
+}
 function dispatchSideModeRequest(gd,req,opts=null){if(!req||typeof req!=="object"){throw new Error("Request must be a JSON object")
 }
 const mode=String(req.mode||"")
@@ -12579,12 +13061,12 @@ const fn=SIDE_MODE_HANDLERS[mode]
 if(fn)return fn(gd,req,opts)
 throw new Error(`Unknown engine mode: ${mode}`)
 }
-return{COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
+return{COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,clearUgCaches,twReqCo,recommendTowerFromRequestCo,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
 })()
 __mods["team_rec_core"]=(()=>{const{TYPE_NAMES,canUnequipMegaMon,getUnequippedBaseId}=__mods.data_loader
 const{simulateFromRequest}=__mods.battle_sim
 const{SPEED_FARM_MIN_WIN_RATE,computeTeamObjective}=__mods.teambuilder
-const{coopPause,recommendUndergroundFromRequestCo,rankUgPoolForTheme,towerBaseLevel,buildUndergroundEnemyPools,parseUgThemeTypes,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
+const{twReqCo,coopPause,recommendUndergroundFromRequestCo,rankUgPoolForTheme,towerBaseLevel,buildUndergroundEnemyPools,parseUgThemeTypes,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
 const VALID_REGIONS=new Set(["kanto","johto","hoenn","sinnoh","unova","kalos"])
 const SHINY_DEX_QUEST_EXCL=new Set([442,479,610,611,612,636,637])
 const SHINY_DEX_LEGEND_EXCL=new Set([144,145,146,150,151,243,244,245,249,250,251,377,378,379,380,381,382,383,384,385,386,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,638,639,640,641,642,643,644,645,646,647,648,649,716,717,718,719,720,721])
@@ -15521,22 +16003,22 @@ optBox.push(unchangedCandidate)
 const effectiveRuns=options.runs!=null?Math.min(runs,60):Math.min(Number(recResult?.sim?.runs||recommendReq.final_runs||40),80)
 const baseSimReq={max_dex:recommendReq.max_dex,max_floor:recommendReq.max_floor,auto_switch:autoSwitch,is_night:!!recommendReq.is_night,...(recommendReq.week_key?{week_key:recommendReq.week_key}:{}),...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),runs:effectiveRuns,seed
 }
-const liveSim=!diff.items.length&&autoSwitch&&recResult?.sim?.mode==="simulate_tower"?recResult.sim:simulateTowerFromRequest(gameData,{...baseSimReq,box:liveBox})
+const liveSim=!diff.items.length&&autoSwitch&&recResult?.sim?.mode==="simulate_tower"?recResult.sim:(await twReqCo(gameData,{...baseSimReq,box:liveBox}))
 let autoSwitchAlert=null
-if(!autoSwitch){const onSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:liveBox,auto_switch:true})
+if(!autoSwitch){const onSim=(await twReqCo(gameData,{...baseSimReq,box:liveBox,auto_switch:true}))
 const liveAvgFloor= +liveSim.avg_floor||0
 const onAvgFloor= +onSim.avg_floor||0
 if(onAvgFloor>liveAvgFloor + 0.3)autoSwitchAlert={liveAvg:liveAvgFloor,onAvg:onAvgFloor,deltaAvg:onAvgFloor - liveAvgFloor}
 }
 let pausedRunInfo=null
 const pausedRun=recommendReq.paused_run
-if(pausedRun?.box?.length){const pausedSim=simulateTowerFromRequest(gameData,{...baseSimReq,start_floor:pausedRun.startFloor,preserve_first_n:pausedRun.preserveFirstN,box:pausedRun.box
-})
+if(pausedRun?.box?.length){const pausedSim=(await twReqCo(gameData,{...baseSimReq,start_floor:pausedRun.startFloor,preserve_first_n:pausedRun.preserveFirstN,box:pausedRun.box
+}))
 pausedRunInfo={startFloor:pausedRun.startFloor,aliveCount:pausedRun.aliveCount,totalCount:pausedRun.totalCount,avgFloor: +pausedSim.avg_floor||0,p10Floor:pausedSim.p10_floor??0,p90Floor:pausedSim.p90_floor??0,avgBp: +pausedSim.avg_bp||0
 }
 }
 if(!diff.items.length)return{...buildSilentResult("already_optimal","avg_floor","期望层数"),liveSim,autoSwitchAlert,pausedRunInfo}
-const optSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:optBox})
+const optSim=(await twReqCo(gameData,{...baseSimReq,box:optBox}))
 const liveVal=Number(liveSim.avg_floor||0)
 let optVal=Number(optSim.avg_floor||0)
 const originalOptVal=optVal
@@ -15552,7 +16034,7 @@ for(let i=0;i<currentBox.length;i++){const physicalUid=String(currentBox[i].sour
 if(!statusDiffUids.has(physicalUid))continue
 const trialBox=currentBox.slice()
 trialBox[i]={...currentBox[i],ban:diff.liveCleanByUid[physicalUid]||[]}
-const trialSim=simulateTowerFromRequest(gameData,{...baseSimReq,box:trialBox})
+const trialSim=(await twReqCo(gameData,{...baseSimReq,box:trialBox}))
 const trialVal=Number(trialSim.avg_floor||0)
 if(trialVal>=originalOptVal - 0.3 - 1e-9&&trialVal - liveVal>=minGain){currentBox=trialBox
 optVal=trialVal
@@ -16470,39 +16952,77 @@ ch.port2.postMessage(0)
 let sliceEnd=0
 function waitForIdle(){
 return new Promise(resolve=>{
+if(documentRef0?.hidden){
+targetWindow.setTimeout(()=>{
+sliceEnd=0
+resolve()
+},1000)
+return
+}
 const ric=targetWindow.requestIdleCallback
 if(typeof ric==="function"){
 ric.call(targetWindow,deadline=>{
-const spare=deadline.didTimeout?4:Math.min(40,Math.max(4,deadline.timeRemaining() - 1))
-sliceEnd=performance.now() + spare
+sliceEnd=performance.now() + (deadline.didTimeout?4:Math.min(40,Math.max(4,deadline.timeRemaining() - 1)))
 resolve()
 },{timeout:120})
 return
 }
-// 没有空闲回调的浏览器（Safari）：等下一帧画完再算 6 毫秒
-const raf=targetWindow.requestAnimationFrame
-if(typeof raf==="function"&&!documentRef0?.hidden){
-raf.call(targetWindow,()=>{
-yieldToPage().then(()=>{
-sliceEnd=performance.now() + 6
+targetWindow.setTimeout(()=>{
+sliceEnd=performance.now() + 5
 resolve()
+},16)
 })
+}
+// 手动点的计算：游戏每画一帧就算一段，段长自动调到画面约 30 帧；游戏再忙也至少分到一段
+let frameSlice=22
+let lastFrameAt=0
+let frameAvg=33
+function waitForFrame(){
+return new Promise(resolve=>{
+const raf=targetWindow.requestAnimationFrame
+if(documentRef0?.hidden||typeof raf!=="function"){
+lastFrameAt=0
+yieldToPage().then(()=>{
+sliceEnd=performance.now() + 40
+resolve()
 })
 return
 }
+let done=false
+const go=()=>{
+if(done)return
+done=true
 yieldToPage().then(()=>{
-sliceEnd=performance.now() + 10
+sliceEnd=performance.now() + frameSlice
 resolve()
 })
+}
+raf.call(targetWindow,()=>{
+const now=performance.now()
+if(lastFrameAt&&now - lastFrameAt<200){
+frameAvg=frameAvg*0.8 + (now - lastFrameAt)*0.2
+frameSlice=frameAvg>36?Math.max(12,frameSlice - 1):Math.min(27,frameSlice + 0.5)
+}
+lastFrameAt=now
+go()
+})
+targetWindow.setTimeout(go,250)
 })
 }
-async function pauseIfBusy(){
+async function pauseIfBusy(job){
 if(performance.now()<sliceEnd)return
+if(isBackgroundJob(job)){
+do{
 await waitForIdle()
+}while(documentRef0?.hidden&&isBackgroundJob(job)&&!job.cancelled)
+}else await waitForFrame()
 lastPauseAt=performance.now()
 }
+function isBackgroundJob(job){
+return Boolean(job&&BACKGROUND_KINDS.has(job.kind))
+}
 // 自动算的（地下起始层提示、顶栏团体战）给手动点的计算让路
-const BACKGROUND_KINDS=new Set(["ug_start","megachip"])
+const BACKGROUND_KINDS=new Set(["ug_start","megachip","pre"])
 let idleHook=null
 function foregroundBusy(except){
 for(const other of localJobs)if(other!==except&&!BACKGROUND_KINDS.has(other.kind))return true
@@ -16516,7 +17036,7 @@ if(!prepared)contexts.set(spec.ctx.id,prepared=sharedMods.teambuilder.prepareEva
 const best=spec.known.slice().sort((a,b)=>b - a)
 const out=[]
 for(let i=0;i<spec.teams.length;i++){
-await pauseIfBusy()
+await pauseIfBusy(job)
 if(job.cancelled)throw job.cancelled
 const extra=spec.extra?spec.extra[i]:0
 let base=spec.cutoff
@@ -16532,8 +17052,84 @@ if(best.length>spec.keep)best.length=spec.keep
 return out
 }
 }
+// 算过的结果留着：仓库和设置没变时，再点一次直接出结果；提前算到一半的，点了就接着算
+const doneResults=new Map()
+const runningByKey=new Map()
+function resultKey(payload){
+const plan=payload.action==="plan_underground"
+if(!plan&&payload.action!=="recommend")return""
+try{
+const req=plan?payload.ugPlanReq:payload.recommendReq
+const pool=(plan?req.candidatePool:req.candidate_pool)||[]
+const strong=pool.reduce((n,m)=>n + (m.level>=90?1:0),0)
+const dropLow=!req.growth&&strong>=60
+const text=JSON.stringify([payload.action,req,Boolean(payload.globalRecommendReq),payload.lowWinThreshold??null,plan?null:payload.liveBansByUid],(k,v)=>{
+if(k==="xp"||k==="seed_teams"||k==="base_hint"||k==="excluded_uids"||k==="exclusionCounts")return undefined
+if(dropLow&&(k==="candidate_pool"||k==="candidatePool"))return v.filter(m=>m.level>=70)
+if(k==="idleBays")return v.map(b=>[b.bay,b.themeKey,b.themeTypes,Boolean(b.ignored),Boolean(b.locked),b.locked?b.lockedTeam:0])
+if(k==="liveBansByUid"||(v&&v===payload.liveBansByUid))return Object.entries(v).filter(x=>x[1]?.length)
+return v
+})
+let h1=0x811c9dc5
+let h2=5381
+for(let i=0;i<text.length;i++){
+const c=text.charCodeAt(i)
+h1=Math.imul(h1^c,16777619)
+h2=(Math.imul(h2,33)^c)|0
+}
+return`${text.length}:${h1>>>0}:${h2>>>0}`
+}catch{
+return""
+}
+}
+function hasResult(payload){
+const key=resultKey(payload)
+return Boolean(key&&(doneResults.has(key)||runningByKey.has(key)))
+}
+let cacheTimer=0
+function scheduleCacheCleanup(){
+targetWindow.clearTimeout(cacheTimer)
+cacheTimer=targetWindow.setTimeout(()=>{
+if(localJobs.size)scheduleCacheCleanup()
+else sharedMods.side_modes.clearUgCaches()
+},45000)
+}
 function runViaMainThread(payload){
-const job={kind:payload.kind||"default",cancelled:null,reject:null}
+const key=resultKey(payload)
+if(!key)return startLocalJob(payload)
+if(doneResults.has(key)){
+const kept=doneResults.get(key)
+doneResults.delete(key)
+doneResults.set(key,kept)
+return Promise.resolve(structuredClone(kept))
+}
+const running=runningByKey.get(key)
+if(running&&isBackgroundJob(running.job)&&!running.job.cancelled&&!BACKGROUND_KINDS.has(payload.kind)){
+// 正在提前算同一件事：转成手动任务，全速算完
+for(const kind of BACKGROUND_KINDS)if(kind!==running.job.kind)cancelPending(kind,"让位给手动计算")
+running.job.kind=payload.kind||"default"
+running.job.onProgress=payload.onProgress
+if(running.job.lastProgress)payload.onProgress?.(running.job.lastProgress)
+sliceEnd=0
+return running.promise.then(r=>structuredClone(r))
+}
+const job={kind:payload.kind||"default",cancelled:null,reject:null,onProgress:payload.onProgress,lastProgress:null}
+const promise=startLocalJob({...payload,onProgress:info=>{
+job.lastProgress=info
+job.onProgress?.(info)
+}},job).then(r=>{
+try{
+doneResults.set(key,structuredClone(r))
+while(doneResults.size>10)doneResults.delete(doneResults.keys().next().value)
+}catch{}
+return r
+}).finally(()=>{
+if(runningByKey.get(key)?.job===job)runningByKey.delete(key)
+})
+runningByKey.set(key,{job,promise})
+return promise
+}
+function startLocalJob(payload,job={kind:payload.kind||"default",cancelled:null,reject:null}){
 localJobs.add(job)
 const usesCoop=payload.action!=="recommend"||String(payload.recommendReq?.mode||"recommend")!=="recommend"
 const background=BACKGROUND_KINDS.has(job.kind)
@@ -16547,7 +17143,7 @@ targetWindow.setTimeout(async()=>{
 let turnDone=null
 try{
 if(background){
-while(foregroundBusy(job)){
+while(isBackgroundJob(job)&&foregroundBusy(job)){
 await new Promise(r=>targetWindow.setTimeout(r,500))
 if(job.cancelled)throw job.cancelled
 }
@@ -16561,7 +17157,7 @@ turnDone=done
 await before
 if(job.cancelled)throw job.cancelled
 sharedMods.side_modes.coop.pause=async()=>{
-await pauseIfBusy()
+await pauseIfBusy(job)
 if(job.cancelled)throw job.cancelled
 }
 }
@@ -16619,7 +17215,7 @@ return
 }
 onProgress?.({pct:12,label:"构建模式模拟参数"})
 onProgress?.({pct:35,label:"正在搜索推荐阵容"})
-const result=requestMode==="recommend_underground"?await sharedMods.side_modes.recommendUndergroundFromRequestCo(gameData,recommendRequest,{onProgress}):sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
+const result=requestMode==="recommend_underground"?await sharedMods.side_modes.recommendUndergroundFromRequestCo(gameData,recommendRequest,{onProgress}):requestMode==="recommend_tower"?await sharedMods.side_modes.recommendTowerFromRequestCo(gameData,recommendRequest,{onProgress}):sharedMods.side_modes.dispatchSideModeRequest(gameData,recommendRequest,{onProgress})
 const topRaidWinRate=requestMode==="recommend_raid"?Number(result?.recommendations?.[0]?.win_rate)||0:1
 const needsGlobalFallback=Boolean(requestMode==="recommend_raid"&&topRaidWinRate<lowWinThreshold&&globalRecommendRequest?.candidate_pool?.length)
 onProgress?.({pct:needsGlobalFallback?93:94,label:"校验变化技收益"})
@@ -16639,7 +17235,8 @@ reject(err)
 }finally{
 localJobs.delete(job)
 turnDone?.()
-if(!background&&!foregroundBusy(null)){
+scheduleCacheCleanup()
+if(!isBackgroundJob(job)&&!foregroundBusy(null)){
 try{
 idleHook?.()
 }catch{}
@@ -16688,6 +17285,10 @@ return{getMainGameData:ensureMainGameData,
 cancelPending,
 isThreadless(){
 return threadsBlocked
+},
+hasResult,
+isIdle(){
+return localJobs.size===0
 },
 setIdleHook(fn){
 idleHook=typeof fn==="function"?fn:null
@@ -17764,6 +18365,81 @@ ugPlanState.msg="已停止统筹规划。"
 ugPlanState.msgWarn=false
 renderUgPlannerPanel()
 }
+// ---- 提前计算：趁空闲先把常用的几项算好，点开就有结果 ----
+const PRE_STORAGE_KEY="pkc_pre_v1"
+const preMemo={list:null,at:new Map(),turn:0}
+function readPre(){
+if(!preMemo.list){
+try{
+preMemo.list=JSON.parse(targetWindow.localStorage?.getItem?.(PRE_STORAGE_KEY)||"[]")
+}catch{}
+if(!Array.isArray(preMemo.list))preMemo.list=[]
+}
+return preMemo.list
+}
+function rememberPre(entry){
+const id=`${entry.kind}:${JSON.stringify(entry.spec||0)}`
+const list=[{...entry,id},...readPre().filter(x=>x.id!==id&&!(entry.kind!=="evt"&&x.kind===entry.kind))].slice(0,5)
+preMemo.list=list
+try{
+targetWindow.localStorage?.setItem?.(PRE_STORAGE_KEY,JSON.stringify(list))
+}catch{}
+}
+function buildUgPlanPayload(saveState,idleBays){
+const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:bridge.getMainGameData(),idleBays,strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()})
+return req&&{ugPlanReq:req,moveNamesZh:catalog.move_names_zh||{}}
+}
+function buildStagePayload(kind,spec,saveState){
+const depth=getSearchDepthForKind(kind)
+const live=stateMap[kind]
+const current=live.stageKey===makeStageKey(kind,spec)
+const slot=current?live:{stageKey:makeStageKey(kind,spec),strategy:"stable",allowLevelUp:live.allowLevelUp,allowRankUp:live.allowRankUp,cache:new Map()}
+const req=core.buildStageRequest(catalog,bridge.getMainGameData(),isMegaPrep(spec)?savePrepView(saveState):saveState,spec,depth,slot.strategy,{allowUnequipMega:isAllowUnequipMega(),allowLevelUp:Boolean(slot.allowLevelUp),allowRankUp:Boolean(slot.allowRankUp),useResources:growthUseResources,shopRegion:growthShopRegion(saveState),lendOffers:kind==="evt"||isMegaPrep(spec)?readLendOffersFor(spec):[],isNight:isMegaPrep(spec)?false:readIsNightFlag(),seedTeams:getSeedTeams(kind,slot,slot.strategy==="speed"?"speed":"stable")})
+if(!req?.recommendReq?.candidate_pool?.length||req.teamSize<=0)return null
+return{recommendReq:req.recommendReq,globalRecommendReq:req.globalRecommendReq,lowWinThreshold:core.LOW_WIN_RATE_THRESHOLD,liveBansByUid:req.liveBansByUid,moveNamesZh:catalog.move_names_zh||{},compareRuns:req.recommendReq.search?.final_runs||req.recommendReq.final_runs||(depth==="deep"?120:80)}
+}
+function tickPrecompute(){
+if(!isModuleEnabled||documentRef.hidden||!bridge.isThreadless?.()||!bridge.isIdle?.())return
+if(stateMap.screen.loading||stateMap.evt.loading||stateMap.tower.loading||ugPlanState.loading||applyingTeam)return
+try{
+const saveState=readSave()
+if(!saveState)return
+// 正开着的面板优先，其次是最近用过的
+const jobs=[]
+const canPre=spec=>spec&&spec.mode!=="unsupported_11c"&&spec.mode!=="raid"
+if(documentRef.getElementById("evt-pick")?.classList?.contains("open")&&!evtCollapsed&&canPre(currentEvtSpec)&&!stateMap.evt.result)jobs.push({id:"now:evt",now:true,make:()=>buildStagePayload("evt",currentEvtSpec,saveState)})
+if(isTowerScreenActive()&&!towerCollapsed&&selectedTowerSpec&&!stateMap.tower.result)jobs.push({id:"now:tower",now:true,make:()=>buildStagePayload("tower",selectedTowerSpec,saveState)})
+for(const item of readPre()){
+if(item.kind==="ug_plan"){
+const running=new Set((Array.isArray(saveState?.under?.slots)?saveState.under.slots:[]).filter(Boolean).map(s=>Number(s.bay)))
+const bays=(item.bays||[]).filter(b=>!running.has(b))
+if(bays.length)jobs.push({id:item.id,ug:true,make:()=>{
+const root=documentRef.getElementById("ug-root")
+const seen=root?collectUgIdleBaysFromDom(root,saveState):[]
+const list=seen.length?seen:bays.map(bay=>({bay,...core.resolveUndergroundTheme(catalog,saveState,bay,{})}))
+const p=buildUgPlanPayload(saveState,list)
+return p&&p.ugPlanReq.remainingRuns>0?p:null
+}})
+}else if(item.kind==="tower"){
+if(selectedTowerSpec)jobs.push({id:item.id,make:()=>buildStagePayload("tower",{...selectedTowerSpec,weekKey:core.towerWeekKey(),isNight:readIsNightFlag()},saveState)})
+}else if(canPre(item.spec))jobs.push({id:item.id,make:()=>buildStagePayload(item.kind,item.spec,saveState)})
+}
+if(!jobs.length)return
+const job=jobs[0].now?jobs[0]:jobs[preMemo.turn++%jobs.length]
+const last=preMemo.at.get(job.id)||0
+if(Date.now() - last<(job.now?20000:180000))return
+const payload=job.make()
+if(!payload||bridge.hasResult(job.ug?{...payload,action:"plan_underground"}:{...payload,action:"recommend"}))return
+preMemo.at.set(job.id,Date.now())
+const run=job.ug?bridge.runPlanUnderground({...payload,kind:"pre"}):bridge.runRecommend({...payload,kind:"pre"})
+run.catch(err=>{
+// 被手动计算打断的，稍后再补
+if(err?.name==="AbortError")preMemo.at.delete(job.id)
+})
+}catch{}
+}
+const preTimer=targetWindow.setInterval(tickPrecompute,5000)
+targetWindow.addEventListener?.("pagehide",()=>targetWindow.clearInterval(preTimer))
 async function runUgPlanner(){if(!isModuleEnabled)return
 const ugRoot=documentRef.getElementById("ug-root")
 const saveState=readSave()
@@ -17773,6 +18449,7 @@ const gameData=bridge.getMainGameData()
 const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:gameData,idleBays,strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()
 })
 if(!req)return
+rememberPre({kind:"ug_plan",bays:[...new Set([...(readPre().find(x=>x.kind==="ug_plan")?.bays||[]),...idleBays.map(b=>b.bay)])].sort()})
 const token= ++ugPlanState.runToken
 const runSettingsSeq=ugPlanState.settingsSeq||0
 bridge.cancelPending("ug_plan","重新规划地下通道")
@@ -18537,6 +19214,7 @@ slotState.result=null
 slotState.banAlert=null
 slotState.globalResult=null
 renderPanel(kind)
+if(stageSpec.mode!=="raid")rememberPre(kind==="tower"?{kind}:{kind,spec:stageSpec})
 try{const response=await bridge.runRecommend({kind,recommendReq:stageReq.recommendReq,globalRecommendReq:stageReq.globalRecommendReq,lowWinThreshold:core.LOW_WIN_RATE_THRESHOLD,liveBansByUid:stageReq.liveBansByUid,moveNamesZh:catalog.move_names_zh||{},compareRuns:stageReq.recommendReq.search?.final_runs||stageReq.recommendReq.final_runs||(depth==="deep"?120:80),onProgress:info=>{if(!isModuleEnabled||runToken!==slotState.runToken||!slotState.loading)return
 const nextPct=Math.max(slotState.progressPct||0,Math.min(99,Math.round(Number(info?.pct)||0)))
 slotState.progressPct=nextPct
