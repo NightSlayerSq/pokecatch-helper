@@ -1,8 +1,10 @@
-# Poke'Catch Assistant（泥潭版）
+# Poke'Catch Assistant（泥潭版）1.0
+
+作者：sq
 
 基于原作者的 [Poke'Catch辅助工具](https://greasyfork.org/scripts/609205) 2.36.3（MIT 许可）修改，不是官方版本。战斗模拟、游戏数据和大部分界面都来自原作者。
 
-3.0.0 起，泥潭版和泥潭极速版合并成一个脚本：只装脚本就是普通版，电脑上再装加速拓展就是极速版。
+1.0 起，泥潭版和泥潭极速版合并成一个脚本：只装脚本就是普通版，电脑上再装加速拓展就是极速版。
 
 ## 安装
 
@@ -10,7 +12,7 @@
 2. 点 [pokecatch-helper-friends.user.js](https://github.com/NightSlayerSq/pokecatch-helper/raw/main/pokecatch-helper-friends.user.js) 安装。
 3. 刷新游戏。
 
-以后自动更新。手机上装到这一步就行。
+以后自动更新。手机上装到这一步就行。油猴里显示的版本号是 3.1.x，对应这里的 1.x（油猴只认更大的号，写 1.0 的话老用户收不到更新）。
 
 ## 加速拓展（可选，电脑版 Chrome / Edge）
 
