@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      2.36.3.22
-// @description  基于「Poke'Catch辅助工具」2.36.3 修改
+// @version      3.0.0
+// @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
 // @match        https://pokecatch-online.app/*
 // @match        https://*.pokecatch-online.pages.dev/*
@@ -16,8 +16,31 @@
 // prettier-ignore
 ;(() => {
 "use strict"
-const PKC_OFFICIAL_GAME_DATA=(()=>{const OFFICIAL_BUILD="ab134b0fa7"
-const OFFICIAL_CONTRACT_FP={"schema":1,"saveWire":"1dbff8c1b2a37e","combat":"1180cca3420113","megaAndModes":"028dcb38ce81e7","domAnchors":{"team_apply":true,"auto_grow":true,"mega_farm":true,"casino_auto":true,"badge_polish":true,"unmega":true}}
+// 同时装了两份（比如泥潭版和极速版都开着）时，只让先启动的那份工作
+const PKC_RUN_MARK="pkc-assistant-here"
+if(!document.dispatchEvent(new Event(PKC_RUN_MARK,{cancelable:true}))){
+const tell=()=>{
+if(document.getElementById("pkc-dup-bar"))return
+const bar=document.createElement("div")
+bar.id="pkc-dup-bar"
+bar.setAttribute("role","status")
+bar.style.cssText='position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:10px;max-width:min(680px,calc(100vw - 24px));box-sizing:border-box;padding:9px 12px;border-radius:10px;font:600 13px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:#f4f6fb;background:#4a3a12;border:1px solid #d6a93a;box-shadow:0 6px 24px rgba(0,0,0,.45)'
+const text=document.createElement("span")
+text.textContent="油猴里同时开着泥潭版和极速版，两个现在是同一个脚本，请关掉其中一个。"
+const close=document.createElement("button")
+close.type="button"
+close.textContent="知道了"
+close.style.cssText="flex:none;font:inherit;color:#fff;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);border-radius:7px;padding:4px 10px;cursor:pointer"
+close.addEventListener("click",()=>bar.remove())
+bar.append(text,close)
+document.body.appendChild(bar)
+}
+document.readyState==="loading"?document.addEventListener("DOMContentLoaded",tell,{once:true}):tell()
+return
+}
+document.addEventListener(PKC_RUN_MARK,ev=>ev.preventDefault())
+const PKC_OFFICIAL_GAME_DATA=(()=>{const OFFICIAL_BUILD="fcec65bbe0"
+const OFFICIAL_CONTRACT_FP={"schema":1,"saveWire":"1dbff8c1b2a37e","combat":"1180cca3420113","megaAndModes":"09490004c7186c","domAnchors":{"team_apply":true,"auto_grow":true,"mega_farm":true,"casino_auto":true,"badge_polish":true,"unmega":true}}
 const OFFICIAL_ICON_REV="?i=2012"
 const MEGA_BASE_MAP={"70031":3,"70061":6,"70062":6,"70091":9,"70151":15,"70181":18,"70651":65,"70801":80,"70941":94,"71151":115,"71271":127,"71301":130,"71421":142,"71501":150,"71502":150,"71811":181,"72081":208,"72121":212,"72141":214,"72291":229,"72481":248,"72541":254,"72571":257,"72601":260,"72821":282,"73021":302,"73031":303,"73061":306,"73081":308,"73101":310,"73191":319,"73231":323,"73341":334,"73541":354,"73591":359,"73621":362,"73731":373,"73761":376,"73801":380,"73811":381,"73821":382,"73831":383,"73841":384,"74281":428,"74451":445,"74481":448,"74601":460,"74751":475,"75311":531,"77191":719}
 const REGULAR_MEGA_GEMS=[["venusaurite",70031,3],["charizardite-x",70061,6],["charizardite-y",70062,6],["blastoisinite",70091,9],["beedrillite",70151,15],["pidgeotite",70181,18],["alakazite",70651,65],["slowbronite",70801,80],["gengarite",70941,94],["kangaskhanite",71151,115],["pinsirite",71271,127],["gyaradosite",71301,130],["aerodactylite",71421,142],["ampharosite",71811,181],["steelixite",72081,208],["scizorite",72121,212],["heracronite",72141,214],["houndoominite",72291,229],["tyranitarite",72481,248],["sceptilite",72541,254],["blazikenite",72571,257],["swampertite",72601,260],["gardevoirite",72821,282],["sablenite",73021,302],["mawilite",73031,303],["aggronite",73061,306],["medichamite",73081,308],["manectite",73101,310],["sharpedonite",73191,319],["cameruptite",73231,323],["altarianite",73341,334],["banettite",73541,354],["absolite",73591,359],["glalitite",73621,362],["salamencite",73731,373],["metagrossite",73761,376],["lopunnite",74281,428],["garchompite",74451,445],["lucarionite",74481,448],["abomasite",74601,460],["galladite",74751,475],["audinite",75311,531]]
@@ -10741,7 +10764,11 @@ const p50Fl=sortedFl[Math.trunc(runs*0.5)]
 const p90Fl=sortedFl[Math.min(runs - 1,Math.trunc(runs*0.9))]
 const guarRareNodes=countCandyRareNodes(startFloor,p15Fl)
 const avgRareNodes=sumRareNodes / runs
-if(!fullOutput){return{avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,guar_rare_nodes:guarRareNodes,avg_rare_nodes:avgRareNodes,mDmg,mKo,totalBattlesFought
+if(!fullOutput){let reach=0
+if(params.targetFloor){for(let r=0;r<runs;r++)if(clearedFloors[r]>=params.targetFloor)reach++
+reach /=runs
+}
+return{reach,avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,guar_rare_nodes:guarRareNodes,avg_rare_nodes:avgRareNodes,mDmg,mKo,totalBattlesFought
 }
 }
 let repR=0
@@ -10779,6 +10806,7 @@ const druns=runs
 const milestones={}
 const milestoneList=[20,30,40,50,60,70,80,90,100,120]
 for(let mf=130;mf<=Math.min(maxFloor,310);mf +=20)milestoneList.push(mf)
+for(let mf=5;mf<=Math.min(maxFloor,200);mf +=5)if(!milestoneList.includes(mf))milestoneList.push(mf)
 for(const mf of milestoneList){if(mf<=maxFloor){let cnt=0
 for(let i=0;i<runs;i++)if(clearedFloors[i]>=mf)cnt++
 milestones[`F${mf}`]=cnt / druns
@@ -10821,6 +10849,9 @@ const deep=isDeepSearch(req)
 const finalRuns=readFinalRuns(req,deep?80:35)
 const growth=parseGrowthOptions(req)
 const useGrowth=growth.allowLevelUp||growth.allowRankUp
+const targetFloor=Math.trunc(Number(req.target_floor)||0)
+const evalFrom=targetFloor?Math.max(startFloor,Math.floor((targetFloor - 25) / 5)*5 + 1):startFloor
+const evalTo=targetFloor?Math.min(maxFloor,targetFloor + 9):maxFloor
 const c=parseRecommendConstraints(req,6,false)
 if(req.allow_shiny_pair==null&&!(req.constraints&&typeof req.constraints==="object"&&req.constraints.allow_shiny_pair!=null)){c.allowShinyPair=true
 }
@@ -10888,10 +10919,11 @@ if(team.length<c.teamSize&&canAddToTeam(gd,team,clean[ci],c)){team.push(cloneMon
 if(!team.length)throw new Error("No legal Candy Factory team could be formed")
 const floorDeck=new Map()
 const evalCandyMetrics=(t,rcnt,seedOff=17)=>
-simulateCandySpecs(gd,t,{themeType,maxDex,startFloor,maxFloor,isNight,allyShinyBonus,runs:rcnt,seed:seed + seedOff,dayKey,pool:rawFoePool,floorDeck
+simulateCandySpecs(gd,t,{themeType,maxDex,startFloor:evalFrom,maxFloor:evalTo,isNight,allyShinyBonus,targetFloor,runs:rcnt,seed:seed + seedOff,dayKey,pool:rawFoePool,floorDeck
 },false
 )
-const scoreCandyMetrics=(t,sr)=>{const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
+const scoreCandyMetrics=(t,sr)=>{if(targetFloor)return 40*sr.reach + 2*sr.avg_floor
+const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
 const base=2.2*guarFl + 6.0*sr.guar_rare_nodes + 1.5*sr.avg_rare_nodes + 0.35*sr.avg_floor + 0.1*sr.p50_floor
 return useGrowth?base - 0.08*calcTeamGrowthUnits(gd,t,growth):base
 }
@@ -11232,6 +11264,8 @@ bp +=(f>=110?20:15)*stepK
 }
 return bp
 }
+const partFrom=params.part?params.part[0]:params.pre?runs:0
+const partTo=params.part?params.part[1]:runs
 const clearedFloors=new Int32Array(runs)
 let sumBp=0.0
 const rosterAppearances=new Float64Array(roster.length)
@@ -11263,7 +11297,7 @@ return a - b
 return{minLv,eligIndices:onLevel.concat(overLevel)}
 }
 const party=[]
-for(let r=0;r<runs;r++){const wk=weekKey||`sim_wk_${seed}_${r}`
+for(let r=partFrom;r<partTo;r++){const wk=weekKey||`sim_wk_${seed}_${r}`
 if(!weekKey)buildCycleShuffles(wk)
 const rng=new Rng(seed,r)
 const boxRt=baseBoxRt.map(cloneRuntime)
@@ -11292,6 +11326,19 @@ highest=F
 }
 clearedFloors[r]=highest
 sumBp +=calcCumulativeBp(highest)
+}
+if(params.part)return{cleared:clearedFloors.slice(partFrom,partTo),bp:sumBp,app:rosterAppearances,dmg:rosterDmg}
+if(params.pre){
+let at=0
+for(const p of params.pre){
+clearedFloors.set(p.cleared,at)
+at +=p.cleared.length
+sumBp +=p.bp
+for(let i=0;i<rosterDmg.length;i++){
+rosterAppearances[i] +=p.app[i]
+rosterDmg[i] +=p.dmg[i]
+}
+}
 }
 const sortedFl=Array.from(clearedFloors).sort((a,b)=>a - b)
 let sumFl=0
@@ -13403,8 +13450,41 @@ const coop={pause:null}
 async function coopPause(){
 if(coop.pause)await coop.pause()
 }
+// 把几段场次的累计数合到一起
+function mergeUgAcc(list){
+const accs=list.filter(Boolean)
+const out={}
+for(const key of Object.keys(accs[0])){
+const first=accs[0][key]
+if(typeof first==="number")out[key]=accs.reduce((s,a)=>s + a[key],0)
+else if(key==="clearedFloors"){
+out[key]=new Int32Array(accs.reduce((s,a)=>s + a[key].length,0))
+let at=0
+for(const a of accs){
+out[key].set(a[key],at)
+at +=a[key].length
+}
+}else{
+out[key]=Array.from(first,(_,i)=>accs.reduce((s,a)=>s + a[key][i],0))
+}
+}
+return out
+}
+// 帮手线程执行分到的那几场
+function runSplitPart(gd,kind,d,p){
+if(kind==="tower")return simulateTowerSpecs(gd,d.box,{...d.params,part:p},d.fullOutput)
+if(kind==="ugWhole")return simulateUndergroundSpecs(gd,d.team,d.params,false)
+if(kind==="ugSpecs")return simulateUndergroundSpecs(gd,d.team,{...d.params,runs:p[1] - p[0],runOffset:Math.trunc(Number(d.params.runOffset)||0) + p[0],returnRawAcc:true},false)._rawAcc
+return simulateUndergroundFromRequest(gd,{...d.req,runs:p[1] - p[0],run_offset:Math.trunc(Number(d.req.run_offset)||0) + p[0],return_raw_acc:true})._rawAcc
+}
 async function ugSpecsCo(gd,team,params,fullOutput=true){
 const runs=Math.trunc(Number(params?.runs)||0)
+if(coop.split&&fullOutput===false&&runs>=3){
+const off=Math.trunc(Number(params.runOffset)||0)
+const parts=await coop.split("ugSpecs",{team,params:{...params,prevRawAcc:null}},0,runs - 1,p=>simulateUndergroundSpecs(gd,team,{...params,runs:p[1] - p[0],runOffset:off + p[0],returnRawAcc:true,prevRawAcc:null},false)._rawAcc)
+if(parts)return simulateUndergroundSpecs(gd,team,{...params,runs:1,runOffset:off + runs - 1,returnRawAcc:params.returnRawAcc,prevRawAcc:mergeUgAcc([params.prevRawAcc,...parts])},false)
+}
+if(!coop.pause)return simulateUndergroundSpecs(gd,team,params,fullOutput)
 if(fullOutput!==false||runs<=4){
 await coopPause()
 return simulateUndergroundSpecs(gd,team,params,fullOutput)
@@ -13493,10 +13573,27 @@ const raiseSearchFrom=sr=>{
 const f=Math.floor((Number(sr?.p10_floor||0) - 30) / 10)*10
 if(f>searchFrom)searchFrom=f
 }
-const evalUgMetrics=async (t,rcnt,seedOff=29)=>
-(await ugSpecsCo(gd,t,{themeTids,startFloor:searchFrom>startFloor&&!t.some(m=>!m.isLent&&m.level<searchLvCap)?searchFrom:startFloor,maxFloor,maxDex,isNight,arceusOut,allyShinyBonus,runs:rcnt,seed:seed + seedOff,regionXpMult,allyLevelCap,officialDuration,wildPool:simPools.wildPool,guardPool:simPools.guardPool
-},false
-))
+const ugParams=(t,rcnt,seedOff)=>({themeTids,startFloor:searchFrom>startFloor&&!t.some(m=>!m.isLent&&m.level<searchLvCap)?searchFrom:startFloor,maxFloor,maxDex,isNight,arceusOut,allyShinyBonus,runs:rcnt,seed:seed + seedOff,regionXpMult,allyLevelCap,officialDuration,wildPool:simPools.wildPool,guardPool:simPools.guardPool
+})
+const ahead=new Map()
+const aheadKey=(t,rcnt,seedOff)=>`${rcnt}|${seedOff}|${searchFrom}|${t.map(m=>`${ugMonSig(m)}:${m.xp||0}:${m.isLent?1:0}`).join("|")}`
+const evalUgMetrics=async (t,rcnt,seedOff=29)=>ahead.get(aheadKey(t,rcnt,seedOff))||(await ugSpecsCo(gd,t,ugParams(t,rcnt,seedOff),false))
+// 把接下来要比较的队伍一次分给所有线程，后面按原来的顺序取结果
+const lookAhead=async(teams,rcnt,seedOff=29)=>{
+const todo=teams.filter(t=>!ahead.has(aheadKey(t,rcnt,seedOff)))
+if(todo.length<2)return
+const got=await coop.batch("ugWhole",todo.map(t=>({team:t,params:ugParams(t,rcnt,seedOff)})))
+if(got)todo.forEach((t,i)=>ahead.set(aheadKey(t,rcnt,seedOff),got[i]))
+}
+const lookAheadFull=async(teams,screen,floorSc)=>{
+await lookAhead(teams,screen)
+const pass=teams.filter(t=>{
+const sr=ahead.get(aheadKey(t,screen,29))
+return sr&&scoreUgMetrics(t,sr)>=floorSc
+})
+await lookAhead(pass,optRuns)
+return pass
+}
 const scoreUgMetrics=(t,sr)=>{const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
 const base=0.65*guarFl + 0.45*sr.avg_floor + 0.1*sr.p50_floor
 return useGrowth?base - 0.08*calcTeamGrowthUnits(gd,t,growth):base
@@ -13511,11 +13608,22 @@ let curSc=curEval.sc
 let curConfirmed=deep?0.5*(curSc + (await evalUgFast(team,optRuns,131)).sc):curSc
 let curScreen=(await evalUgFast(team,screenRuns,29)).sc
 for(let pass=0;pass<swapPasses;pass++){let passImproved=false
-for(let slot=fixedPrefix;slot<team.length;slot++){for(const ci of shortlist){const cand=clean[ci]
+for(let slot=fixedPrefix;slot<team.length;slot++){for(let si=0;si<shortlist.length;si++){const cand=clean[shortlist[si]]
 if(isSamePoolCand(cand,team[slot]))continue
 if(!canAddToTeam(gd,team,cand,c,slot))continue
 const trial=team.map(cloneMonSpec)
 trial[slot]=cloneMonSpec(cand)
+if(coop.batch&&!ahead.has(aheadKey(trial,screenRuns,29))){
+const next=[]
+for(let k=si;k<shortlist.length&&next.length<coop.batchSize;k++){
+const x=clean[shortlist[k]]
+if(isSamePoolCand(x,team[slot])||!canAddToTeam(gd,team,x,c,slot))continue
+const t=team.map(cloneMonSpec)
+t[slot]=cloneMonSpec(x)
+next.push(t)
+}
+await lookAheadFull(next,screenRuns,curScreen - 3.0)
+}
 const sc0=(await evalUgFast(trial,screenRuns,29)).sc
 if(sc0<curScreen - 3.0)continue
 const ev=(await evalUgFast(trial,optRuns,29))
@@ -13551,6 +13659,30 @@ const baseScreen=(await evalUgFast(team,screenRuns,29)).sc
 let bestPairConf=curConfirmed + 0.8
 let bestPairSc=curSc
 let bestPairTeam=null
+if(coop.batch){
+const all=[]
+for(let s1=fixedPrefix;s1<team.length;s1++)for(let s2=s1 + 1;s2<team.length;s2++){
+const baseRem=team.filter((_,idx)=>idx!==s1&&idx!==s2)
+for(let i=0;i<extCands.length;i++){
+const ca=clean[extCands[i]]
+if(!canAddToTeam(gd,baseRem,ca,c))continue
+const mid=[...baseRem,ca]
+for(let j=i + 1;j<extCands.length;j++){
+const cb=clean[extCands[j]]
+if(!canAddToTeam(gd,mid,cb,c))continue
+const t=team.map(cloneMonSpec)
+t[s1]=cloneMonSpec(ca)
+t[s2]=cloneMonSpec(cb)
+all.push(t)
+}
+}
+}
+const pass=await lookAheadFull(all,screenRuns,baseScreen - 3.0)
+await lookAhead(pass.filter(t=>{
+const sr=ahead.get(aheadKey(t,optRuns,29))
+return sr&&scoreUgMetrics(t,sr)>curSc + 0.8
+}),optRuns,131)
+}
 for(let s1=fixedPrefix;s1<team.length;s1++){for(let s2=s1 + 1;s2<team.length;s2++){const baseRem=[]
 for(let idx=0;idx<team.length;idx++){if(idx!==s1&&idx!==s2)baseRem.push(team[idx])
 }
@@ -13587,6 +13719,22 @@ const lvCap=Math.min(100,team[mi].level)
 for(let i=sp.learnStatus.length - 1;i>=0;i--){if(sp.learnStatus[i].level>lvCap)continue
 const bidx=sp.learnStatus[i].moveIdx
 if(team[mi].banMoves.includes(bidx))continue
+if(coop.batch){
+const withBan=x=>{
+const t=team.map(cloneMonSpec)
+t[mi].banMoves=[...team[mi].banMoves,x]
+t[mi].banKeys=[...team[mi].banKeys,gd.moves[x].key]
+return t
+}
+if(!ahead.has(aheadKey(withBan(bidx),optRuns,29))){
+const next=[]
+for(let k=i;k>=0&&next.length<coop.batchSize;k--){
+const x=sp.learnStatus[k].moveIdx
+if(sp.learnStatus[k].level<=lvCap&&!team[mi].banMoves.includes(x))next.push(withBan(x))
+}
+await lookAhead(next,optRuns)
+}
+}
 team[mi].banMoves.push(bidx)
 team[mi].banKeys.push(gd.moves[bidx].key)
 const sc=(await evalUgFast(team,optRuns,29)).sc
@@ -13641,6 +13789,9 @@ const deep=isDeepSearch(req)
 const finalRuns=readFinalRuns(req,deep?80:35)
 const growth=parseGrowthOptions(req)
 const useGrowth=growth.allowLevelUp||growth.allowRankUp
+const targetFloor=Math.trunc(Number(req.target_floor)||0)
+const evalFrom=targetFloor?Math.max(startFloor,Math.floor((targetFloor - 25) / 5)*5 + 1):startFloor
+const evalTo=targetFloor?Math.min(maxFloor,targetFloor + 9):maxFloor
 const c=parseRecommendConstraints(req,6,false)
 if(req.allow_shiny_pair==null&&!(req.constraints&&typeof req.constraints==="object"&&req.constraints.allow_shiny_pair!=null)){c.allowShinyPair=true
 }
@@ -13708,10 +13859,11 @@ if(team.length<c.teamSize&&canAddToTeam(gd,team,clean[ci],c)){team.push(cloneMon
 if(!team.length)throw new Error("No legal Candy Factory team could be formed")
 const floorDeck=new Map()
 const evalCandyMetrics=(t,rcnt,seedOff=17)=>
-simulateCandySpecs(gd,t,{themeType,maxDex,startFloor,maxFloor,isNight,allyShinyBonus,runs:rcnt,seed:seed + seedOff,dayKey,pool:rawFoePool,floorDeck
+simulateCandySpecs(gd,t,{themeType,maxDex,startFloor:evalFrom,maxFloor:evalTo,isNight,allyShinyBonus,targetFloor,runs:rcnt,seed:seed + seedOff,dayKey,pool:rawFoePool,floorDeck
 },false
 )
-const scoreCandyMetrics=(t,sr)=>{const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
+const scoreCandyMetrics=(t,sr)=>{if(targetFloor)return 40*sr.reach + 2*sr.avg_floor
+const guarFl=0.5*(sr.p15_floor + sr.p20_floor)
 const base=2.2*guarFl + 6.0*sr.guar_rare_nodes + 1.5*sr.avg_rare_nodes + 0.35*sr.avg_floor + 0.1*sr.p50_floor
 return useGrowth?base - 0.08*calcTeamGrowthUnits(gd,t,growth):base
 }
@@ -14260,7 +14412,13 @@ team[i].level=bestLv<=savedLv?bestLv:savedLv
 }
 }
 }
-async function twSpecsCo(gd,rawBoxInput,params,fullOutput=true){const allyShinyBonus=params.allyShinyBonus?? -1.0
+async function twSpecsCo(gd,rawBoxInput,params,fullOutput=true){
+if(coop.split&&!params.part&&!params.pre){
+const n=Math.max(1,Math.trunc(params.runs??100))
+const parts=await coop.split("tower",{box:rawBoxInput,params:{...params,weekFloorDeck:null},fullOutput},0,n,p=>simulateTowerSpecs(gd,rawBoxInput,{...params,part:p},fullOutput))
+if(parts)return simulateTowerSpecs(gd,rawBoxInput,{...params,pre:parts},fullOutput)
+}
+const allyShinyBonus=params.allyShinyBonus?? -1.0
 const rawBox=rawBoxInput.map(m=>{const c=cloneMonSpec(m)
 c.level=Math.min(100,c.level)
 return c
@@ -14416,6 +14574,8 @@ bp +=(f>=110?20:15)*stepK
 }
 return bp
 }
+const partFrom=params.part?params.part[0]:params.pre?runs:0
+const partTo=params.part?params.part[1]:runs
 const clearedFloors=new Int32Array(runs)
 let sumBp=0.0
 const rosterAppearances=new Float64Array(roster.length)
@@ -14447,7 +14607,7 @@ return a - b
 return{minLv,eligIndices:onLevel.concat(overLevel)}
 }
 const party=[]
-for(let r=0;r<runs;r++){
+for(let r=partFrom;r<partTo;r++){
 await coopPause()
 const wk=weekKey||`sim_wk_${seed}_${r}`
 if(!weekKey)buildCycleShuffles(wk)
@@ -14478,6 +14638,19 @@ highest=F
 }
 clearedFloors[r]=highest
 sumBp +=calcCumulativeBp(highest)
+}
+if(params.part)return{cleared:clearedFloors.slice(partFrom,partTo),bp:sumBp,app:rosterAppearances,dmg:rosterDmg}
+if(params.pre){
+let at=0
+for(const p of params.pre){
+clearedFloors.set(p.cleared,at)
+at +=p.cleared.length
+sumBp +=p.bp
+for(let i=0;i<rosterDmg.length;i++){
+rosterAppearances[i] +=p.app[i]
+rosterDmg[i] +=p.dmg[i]
+}
+}
 }
 const sortedFl=Array.from(clearedFloors).sort((a,b)=>a - b)
 let sumFl=0
@@ -14763,12 +14936,12 @@ const fn=SIDE_MODE_HANDLERS[mode]
 if(fn)return fn(gd,req,opts)
 throw new Error(`Unknown engine mode: ${mode}`)
 }
-return{recommendCandyFromRequestCo,recommendBlocFromRequestCo,COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,recommendRaidFromRequestCo,clearUgCaches,twReqCo,recommendTowerFromRequestCo,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
+return{recommendCandyFromRequestCo,recommendBlocFromRequestCo,COSMETIC_BASE_OF,ParkMillerRng,pmShuffle,speciesBst,isFinalNonLegendInDex,calcSixStatTotal,calcCombatStatScore,countCandyRareNodes,isDeepSearch,buildRaidBotPool,simulateRaidSpecs,simulateRaidFromRequest,recommendRaidFromRequest,candyXpForNext,simulateCandyFromRequest,recommendCandyFromRequest,towerBaseLevel,towerRankPts,simulateTowerFromRequest,recommendTowerFromRequest,buildUndergroundEnemyPools,parseUgThemeTypes,simulateUndergroundFromRequest,rankUgPoolForTheme,coop,mergeUgAcc,runSplitPart,recommendRaidFromRequestCo,clearUgCaches,twReqCo,recommendTowerFromRequestCo,coopPause,recommendUndergroundFromRequestCo,recommendUndergroundFromRequest,prepareBlocBoss,buildBlocAllyUnits,runBlocSinglePrepared,simulateBlocFromRequest,computeOptimalBlocBansForMon,recommendBlocFromRequest,calcWorldBossMonPower,evalWorldBossTeam6,simulateWorldBoss18,optimizeWorldBoss18,simulateWorldBossFromRequest,recommendWorldBossFromRequest,dispatchSideModeRequest,dispatchEngineRequest}
 })()
 __mods["team_rec_core"]=(()=>{const{TYPE_NAMES,canUnequipMegaMon,getUnequippedBaseId}=__mods.data_loader
 const{simulateFromRequest}=__mods.battle_sim
 const{SPEED_FARM_MIN_WIN_RATE,computeTeamObjective}=__mods.teambuilder
-const{twReqCo,coopPause,recommendUndergroundFromRequestCo,rankUgPoolForTheme,towerBaseLevel,buildUndergroundEnemyPools,parseUgThemeTypes,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
+const{coop,mergeUgAcc,twReqCo,coopPause,recommendUndergroundFromRequestCo,rankUgPoolForTheme,towerBaseLevel,buildUndergroundEnemyPools,parseUgThemeTypes,simulateRaidFromRequest,simulateCandyFromRequest,simulateTowerFromRequest,simulateUndergroundFromRequest,recommendUndergroundFromRequest,simulateBlocFromRequest}=__mods.side_modes
 const VALID_REGIONS=new Set(["kanto","johto","hoenn","sinnoh","unova","kalos"])
 const SHINY_DEX_QUEST_EXCL=new Set([442,479,610,611,612,636,637])
 const SHINY_DEX_LEGEND_EXCL=new Set([144,145,146,150,151,243,244,245,249,250,251,377,378,379,380,381,382,383,384,385,386,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,638,639,640,641,642,643,644,645,646,647,648,649,716,717,718,719,720,721])
@@ -15654,6 +15827,20 @@ search:{...buildFastSearchParams(recommendReq.battles,"deep"),speed_farm:false}
 }
 }
 
+// 糖果工厂攻略用的三档候选：现有、现有的练满、全图鉴练满
+function buildCandyGuideRequests(catalog,gameData,saveState,themeType){
+const req=buildStageRequest(catalog,gameData,saveState,{mode:"candy",themeType,startFloor:1},"standard","stable",{}).recommendReq
+const base={...req,day_key:undefined,growth:undefined,max_floor:160,final_runs:150}
+const own=base.candidate_pool
+const global=buildGlobalCandidatePool(gameData,saveState,{mode:"candy",region:"hoenn",capLevel:100,tier:5})
+const ownedShiny=new Set(own.filter(m=>m.shiny).map(m=>m.id))
+const ownIds=new Set(own.map(m=>m.id))
+return{base,now:own,max:own.map(m=>({...m,level:100,rank:5,taste:trainedTaste(gameData.getSpecies(m.id),m.taste)})),theory:global.candidatePool.map(m=>{
+const sp=gameData.getSpecies(m.id)
+const rare=Boolean(sp?.legendary||sp?.mythical)
+return{...m,rank:5,shiny:!gameData.isShinyLocked?.(m.id)&&(!rare||ownedShiny.has(m.id))}
+}),ownIds}
+}
 function buildStageRequest(catalog,gameData,saveState,stageSpec,searchDepth="standard",strategy="stable",options={}){const mode=stageSpec?.mode||"story_chapter"
 const isDeep=searchDepth==="deep"
 const normalizedStrategy=strategy==="speed"?"speed":"stable"
@@ -17150,6 +17337,12 @@ return best
 // 场次多的模拟拆成每段 8 场接着算（结果和一次算完相同），中间让游戏先动
 async function ugReqCo(gd,req,...rest){
 const runs=Math.trunc(Number(req?.runs)||0)
+if(coop.split&&req&&req.skip_replay&&runs>=3){
+const off=Math.trunc(Number(req.run_offset)||0)
+const parts=await coop.split("ugReq",{req:{...req,prev_raw_acc:null,ug_enemy_cache:null}},0,runs - 1,p=>simulateUndergroundFromRequest(gd,{...req,runs:p[1] - p[0],run_offset:off + p[0],return_raw_acc:true,prev_raw_acc:null},...rest)._rawAcc)
+if(parts)return simulateUndergroundFromRequest(gd,{...req,runs:1,run_offset:off + runs - 1,return_raw_acc:req.return_raw_acc,prev_raw_acc:mergeUgAcc([req.prev_raw_acc,...parts])},...rest)
+}
+if(!coop.pause)return simulateUndergroundFromRequest(gd,req,...rest)
 if(!req||!req.skip_replay||runs<=4){
 await coopPause()
 return simulateUndergroundFromRequest(gd,req,...rest)
@@ -17339,6 +17532,18 @@ const baseSum=ea.value + eb.value
 let bestSwap=null
 const options=[]
 const valueOf=adv=>Number((adv?.evaluations?.find(e=>e.startFloor===adv.recommendedFloor)||adv?.evaluations?.[0])?.value||0)
+if(coop.batch){
+const list=[]
+for(let ia=0;ia<3;ia++){for(let ib=0;ib<3;ib++){const ta=ea.team.slice()
+const tb=eb.team.slice()
+const tmp=ta[ia]
+ta[ia]=tb[ib]
+tb[ib]=tmp
+if(ugTeamIsLegal(ta,gameData)&&ugTeamIsLegal(tb,gameData))list.push([ta,ea.bayInfo.themeTypes,nearFloors(ea.advice),4,"value"],[tb,eb.bayInfo.themeTypes,nearFloors(eb.advice),4,"value"])
+}
+}
+await planAhead(list)
+}
 for(let ia=0;ia<3;ia++){for(let ib=0;ib<3;ib++){const ta=ea.team.slice()
 const tb=eb.team.slice()
 const tmp=ta[ia]
@@ -17352,6 +17557,7 @@ options.push({ta,tb,quick:valueOf(quickA) + valueOf(quickB)})
 }
 options.sort((x,y)=>y.quick - x.quick)
 {
+await planAhead(options.slice(0,isDeep?5:3).flatMap(({ta,tb})=>[[ta,ea.bayInfo.themeTypes,nearFloors(ea.advice),swapRuns,"value"],[tb,eb.bayInfo.themeTypes,nearFloors(eb.advice),swapRuns,"value"]]))
 for(const{ta,tb}of options.slice(0,isDeep?5:3)){
 const advA=(await evalUgTeamAtFloorsCo(gameData,ta,ea.bayInfo.themeTypes,nearFloors(ea.advice),swapRuns,"value"))
 const advB=(await evalUgTeamAtFloorsCo(gameData,tb,eb.bayInfo.themeTypes,nearFloors(eb.advice),swapRuns,"value"))
@@ -17394,6 +17600,16 @@ const baseAdv=(await evalUgTeamAtFloorsCo(gameData,entry.team,themeTypes,near,sw
 const baseVal=Number(pick(baseAdv)?.value||0)
 const tries=[]
 const quick=[]
+if(coop.batch){
+const list=[]
+for(const cand of ranked)for(let slot=0;slot<3;slot++){
+if(isLentMon(entry.team[slot]))continue
+const t=entry.team.slice()
+t[slot]={...cand,ban:[]}
+if(ugTeamIsLegal(t,gameData))list.push([t,themeTypes,near,4,"value"])
+}
+await planAhead(list)
+}
 for(const cand of ranked){
 for(let slot=0;slot<3;slot++){
 if(isLentMon(entry.team[slot]))continue
@@ -17405,6 +17621,7 @@ quick.push({trial,slot,cand,val:Number(pick(adv)?.value||0)})
 }
 }
 quick.sort((x,y)=>y.val - x.val)
+await planAhead(quick.slice(0,isDeep?12:7).map(item=>[item.trial,themeTypes,near,swapRuns,"value"]))
 for(const item of quick.slice(0,isDeep?12:7)){
 const adv=(await evalUgTeamAtFloorsCo(gameData,item.trial,themeTypes,near,swapRuns,"value"))
 item.val=Number(pick(adv)?.value||0)
@@ -17412,6 +17629,7 @@ if(item.val>baseVal)tries.push(item)
 }
 if(!tries.length)break
 tries.sort((x,y)=>y.val - x.val)
+await planAhead([entry.team,...tries.slice(0,4).map(x=>x.trial)].map(t=>[t,themeTypes,near,confirmRuns,"value"]))
 const sureBase=(await evalUgTeamAtFloorsCo(gameData,entry.team,themeTypes,near,confirmRuns,"value"))
 let best={adv:sureBase,val:Number(pick(sureBase)?.value||0)*1.01,item:null}
 for(const item of tries.slice(0,4)){
@@ -17464,7 +17682,23 @@ emitProgress(99,"地下通道规划完成")
 return{strategy,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:ugPlanReq.sentToday||0,reservedCarryCount:ugPlanReq._reservedCarryCount||0,totalExpectedValue,bays:orderedBays
 }
 }
-async function evalUgTeamAtFloorsCo(gameData,team,themeTypes,ugPlanReq,runs,objective){const lootBonus=maxTeamLootBonus(team)
+// 规划里互不影响的队伍评估，一次分给所有线程
+const teamsAhead=new Map()
+function teamAheadKey(team,themeTypes,req,runs,objective){
+return JSON.stringify([team,themeTypes,req.candidateFloors,req.easyBelow||0,runs,objective,req.seed,req.isNight])
+}
+async function planAhead(list){
+if(!coop.batch)return
+const todo=list.filter(x=>!teamsAhead.has(teamAheadKey(...x)))
+if(todo.length<2)return
+if(teamsAhead.size>3000)teamsAhead.clear()
+const got=await coop.batch("ugTeam",todo.map(([team,themeTypes,req,runs,objective])=>({team,themeTypes,req:{...req,candidatePool:null,friendCandidates:null,idleBays:null},runs,objective})))
+if(got)todo.forEach((x,i)=>teamsAhead.set(teamAheadKey(...x),got[i]))
+}
+async function evalUgTeamAtFloorsCo(gameData,team,themeTypes,ugPlanReq,runs,objective){
+const known=teamsAhead.get(teamAheadKey(team,themeTypes,ugPlanReq,runs,objective))
+if(known)return known
+const lootBonus=maxTeamLootBonus(team)
 return (await evaluateUndergroundStartFloorsCo(gameData,{easyBelow:ugPlanReq.easyBelow,easyRuns:Math.max(4,Math.ceil(runs / 6)),team,themeTypes,candidateFloors:ugPlanReq.candidateFloors,maxDex:ugPlanReq.maxDex,isNight:ugPlanReq.isNight,kalosUnlocked:ugPlanReq.kalosUnlocked,arceusUnlocked:ugPlanReq.arceusUnlocked,hasUncollectedPlates:ugPlanReq.hasUncollectedPlates,uncollectedEvoSinnohRatio:ugPlanReq.uncollectedEvoSinnohRatio,uncollectedEvoCrossRatio:ugPlanReq.uncollectedEvoCrossRatio,regionXpMult:ugPlanReq.regionXpMult,allyLevelCap:ugPlanReq.allyLevelCap,lootBonus,objective,runs,seed:ugPlanReq.seed
 }))
 }
@@ -17490,6 +17724,11 @@ shortlist.push(f)
 }
 }
 let best=baseResult
+await planAhead(shortlist.flatMap(f=>[0,1,2].map(slotIdx=>{
+const t=baseResult.team.slice()
+t[slotIdx]=f
+return t
+})).filter(t=>ugTeamIsLegal(t,gameData)).map(t=>[t,bayInfo.themeTypes,ugPlanReq,evalRuns,objective]))
 for(const f of shortlist){for(let slotIdx=0;slotIdx<3;slotIdx++){const trialTeam=baseResult.team.slice()
 trialTeam[slotIdx]=f
 if(!ugTeamIsLegal(trialTeam,gameData))continue
@@ -18187,10 +18426,11 @@ return{strategy,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:u
 }
 }
 return{
+evalUgTeamAtFloors,
 planUndergroundExpeditionsCo,
 evaluateUndergroundStartFloorsCo,
 evaluateSideModeBanOptimizationAlertCo,
-attachUndergroundAdviceToResultCo,SPEED_FARM_MIN_WIN_RATE,VALID_REGIONS,SHINY_DEX_QUEST_EXCL,SHINY_DEX_LEGEND_EXCL,REGION_ZH,RANK_ROMAN,BLOC_ROMAN,MIN_BAN_GAIN,LOW_WIN_RATE_THRESHOLD,TASTE_LABELS_ZH,TYPE_ZH,createMapControlMutex,normRegionKey,baseSpeciesId,speciesRegion,formatDexBadge,computeRegionShinyBonuses,collectBusyUids,parisDateKey,towerWeekKey,computePlayerMaxDex,isArceusUnlocked,formatBlocProgress,collectUndergroundExclusions,collectWorldBossExclusions,buildTowerCandidatePoolFromSave,buildPausedTowerRunSpecFromSave,makeRaidBattleSpec,isMonAllowedByLink,buildGlobalCandidatePool,buildCandidatePoolFromSave,resolveChapterStarterKey,detectStoryContextFromSave,parseSpriteSpeciesId,resolveUndergroundTheme,detectEvtContextFromTrigger,stageSupportsSpeedFarm,evaluateSpeedStrategyState,resolveRegionXpMult,computeUndergroundAllyLevelCap,summarizeTeamGrowthDiffs,isBlocZoneHpPenaltyActive,buildTeamBanSyncTasks,buildStageRequest,diffTeamStatusBans,evaluateBanOptimizationAlert,evaluateSideModeBanOptimizationAlert,UG_START_FLOOR_UNLOCKS,UG_GEM_SHARD_PRICES,UG_RARE_CANDY_SHARD_VALUE,UG_UNCOLLECTED_PLATE_SHARD_VALUE,UG_UNCOLLECTED_EVO_SHARD_VALUE,UG_FRIEND_LOOT_BONUSES,readUndergroundQuotaState,isRegionClearedBySave,getUnlockedUndergroundStartFloors,isKalosUnlocked,computeUndergroundTripValue,formatUndergroundDurationZh,formatUndergroundStartAdviceZh,selectOptimalUndergroundStartFloor,buildUndergroundStartEvalRequest,evaluateUndergroundStartFloors,summarizeUndergroundExpectedLoot,formatUndergroundGeodeBreakdownZh,ugTeamsMatchForAdvice,attachUndergroundAdviceToResult,buildUndergroundPlannerRequest,planUndergroundExpeditions
+attachUndergroundAdviceToResultCo,buildCandyGuideRequests,SPEED_FARM_MIN_WIN_RATE,VALID_REGIONS,SHINY_DEX_QUEST_EXCL,SHINY_DEX_LEGEND_EXCL,REGION_ZH,RANK_ROMAN,BLOC_ROMAN,MIN_BAN_GAIN,LOW_WIN_RATE_THRESHOLD,TASTE_LABELS_ZH,TYPE_ZH,createMapControlMutex,normRegionKey,baseSpeciesId,speciesRegion,formatDexBadge,computeRegionShinyBonuses,collectBusyUids,parisDateKey,towerWeekKey,computePlayerMaxDex,isArceusUnlocked,formatBlocProgress,collectUndergroundExclusions,collectWorldBossExclusions,buildTowerCandidatePoolFromSave,buildPausedTowerRunSpecFromSave,makeRaidBattleSpec,isMonAllowedByLink,buildGlobalCandidatePool,buildCandidatePoolFromSave,resolveChapterStarterKey,detectStoryContextFromSave,parseSpriteSpeciesId,resolveUndergroundTheme,detectEvtContextFromTrigger,stageSupportsSpeedFarm,evaluateSpeedStrategyState,resolveRegionXpMult,computeUndergroundAllyLevelCap,summarizeTeamGrowthDiffs,isBlocZoneHpPenaltyActive,buildTeamBanSyncTasks,buildStageRequest,diffTeamStatusBans,evaluateBanOptimizationAlert,evaluateSideModeBanOptimizationAlert,UG_START_FLOOR_UNLOCKS,UG_GEM_SHARD_PRICES,UG_RARE_CANDY_SHARD_VALUE,UG_UNCOLLECTED_PLATE_SHARD_VALUE,UG_UNCOLLECTED_EVO_SHARD_VALUE,UG_FRIEND_LOOT_BONUSES,readUndergroundQuotaState,isRegionClearedBySave,getUnlockedUndergroundStartFloors,isKalosUnlocked,computeUndergroundTripValue,formatUndergroundDurationZh,formatUndergroundStartAdviceZh,selectOptimalUndergroundStartFloor,buildUndergroundStartEvalRequest,evaluateUndergroundStartFloors,summarizeUndergroundExpectedLoot,formatUndergroundGeodeBreakdownZh,ugTeamsMatchForAdvice,attachUndergroundAdviceToResult,buildUndergroundPlannerRequest,planUndergroundExpeditions
 }
 })()
 }
@@ -18213,6 +18453,14 @@ port.onmessage=ev=>{
 const d=ev.data||{}
 if(d.t==="ping"){
 port.postMessage({t:"hello"})
+return
+}
+if(d.t==="part"){
+try{
+port.postMessage({t:"part",id:d.id,out:d.kind==="ugTeam"?__wmods.team_rec_core.evalUgTeamAtFloors(cachedGd,d.data.team,d.data.themeTypes,d.data.req,d.data.runs,d.data.objective):__wmods.side_modes.runSplitPart(cachedGd,d.kind,d.data,d.range)})
+}catch(err){
+port.postMessage({t:"part",id:d.id,error:String(err&&err.message||err)})
+}
 return
 }
 if(d.t!=="run")return
@@ -18238,6 +18486,63 @@ port.postMessage({t:"fail",job:d.job,slice:d.slice,error:String(err&&err.message
 }
 // ---- 主搜索线程：把一批队伍切成小份分给空闲的帮手 ----
 const helpers=[]
+const partWaits=new Map()
+let partSeq=0
+const perRunMs={}
+// 一批互不相干的任务分给帮手，谁先做完谁拿下一个
+async function runBatch(kind,items){
+const ready=helpers.filter(h=>h.ready)
+if(ready.length<2)return null
+const out=new Array(items.length)
+let next=0
+const feed=async h=>{
+while(next<items.length){
+const at=next++
+const id=++partSeq
+out[at]=await new Promise((resolve,reject)=>{
+partWaits.set(id,{resolve,reject})
+h.port.postMessage({t:"part",id,kind,data:items[at]})
+})
+}
+}
+try{
+await Promise.all(ready.flatMap(h=>[feed(h),feed(h)]))
+return out
+}catch{
+return null
+}
+}
+// 一次模拟的 from..to 场分给帮手一起打；太小的不值得分，直接自己算
+async function splitRuns(kind,data,from,to,runLocal){
+const n=to - from
+const known=perRunMs[kind]
+const ready=helpers.filter(h=>h.ready)
+if(n<1)return null
+if(!ready.length||n<2||known===undefined||known*n<0.7){
+const t0=performance.now()
+const only=runLocal([from,to])
+const ms=(performance.now() - t0) / n
+perRunMs[kind]=known===undefined?ms:known*0.8 + ms*0.2
+return[only]
+}
+const k=Math.min(ready.length + 1,n)
+const size=n / k
+const edge=i=>from + Math.round(size*i)
+const jobs=[]
+for(let i=1;i<k;i++){
+const id=++partSeq
+const range=[edge(i),edge(i + 1)]
+jobs.push(new Promise((resolve,reject)=>{
+partWaits.set(id,{resolve,reject})
+ready[i - 1].port.postMessage({t:"part",id,kind,data,range})
+}).catch(()=>runLocal(range)))
+}
+const t0=performance.now()
+const mine=runLocal([edge(0),edge(1)])
+const ms=(performance.now() - t0) / Math.max(1,edge(1) - edge(0))
+perRunMs[kind]=known*0.8 + ms*0.2
+return[mine,...await Promise.all(jobs)]
+}
 let currentJob=null
 let jobSeq=0
 function attachHelper(port){
@@ -18247,6 +18552,12 @@ const d=ev.data||{}
 if(d.t==="hello"){
 h.ready=true
 if(currentJob)currentJob.feed(h)
+return
+}
+if(d.t==="part"){
+const w=partWaits.get(d.id)
+partWaits.delete(d.id)
+if(w)d.error?w.reject(new Error(d.error)):w.resolve(d.out)
 return
 }
 h.busy=false
@@ -18270,6 +18581,7 @@ ch.port2.postMessage(0)
 }
 let jobQueue=Promise.resolve()
 function evaluateJobs(spec){
+if(spec.mc)return null
 const run=jobQueue.then(()=>dispatchJob(spec))
 jobQueue=run.catch(()=>{})
 return run
@@ -18397,9 +18709,12 @@ attachHelper(msg.port)
 return
 }
 const reqId=msg.reqId
+__wmods.side_modes.coop.split=splitRuns
+__wmods.side_modes.coop.batch=helpers.length>1?runBatch:null
+__wmods.side_modes.coop.batchSize=helpers.length*3
 const t0=typeof performance!=="undefined"&&performance.now?performance.now():Date.now()
 try{if(msg.action==="evaluate_ug_start"){const gd=ensureGameData(msg.packJson||msg.pack,msg.pokemonNamesZh)
-const ugAdvice=__wmods.team_rec_core.evaluateUndergroundStartFloors(gd,msg.ugEvalReq)
+const ugAdvice=await __wmods.team_rec_core.evaluateUndergroundStartFloorsCo(gd,msg.ugEvalReq)
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - t0
 self.postMessage({reqId,ok:true,action:"evaluate_ug_start",ugAdvice,elapsedMs})
 return
@@ -18410,7 +18725,7 @@ self.postMessage({reqId,type:"progress",pct,label})
 }
 onProgress({pct:2,label:"加载战斗数据"})
 const gd=ensureGameData(msg.packJson||msg.pack,msg.pokemonNamesZh)
-const ugPlan=__wmods.team_rec_core.planUndergroundExpeditions(gd,msg.ugPlanReq,{moveNamesZh:msg.moveNamesZh||{},onProgress
+const ugPlan=await __wmods.team_rec_core.planUndergroundExpeditionsCo(gd,msg.ugPlanReq,{moveNamesZh:msg.moveNamesZh||{},onProgress
 })
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - t0
 self.postMessage({reqId,ok:true,action:"plan_underground",ugPlan,elapsedMs})
@@ -18418,7 +18733,7 @@ return
 }
 if(msg.action==="evaluate_bans"){const gd=ensureGameData(msg.packJson||msg.pack,msg.pokemonNamesZh)
 const banAlert=msg.sideModeReq
-?__wmods.team_rec_core.evaluateSideModeBanOptimizationAlert(gd,msg.sideModeReq,msg.recResult||null,msg.liveBansByUid||{},msg.moveNamesZh||{},Object.assign({seed:msg.seed||42},msg.compareRuns!=null?{runs:msg.compareRuns}:null))
+?await __wmods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gd,msg.sideModeReq,msg.recResult||null,msg.liveBansByUid||{},msg.moveNamesZh||{},Object.assign({seed:msg.seed||42},msg.compareRuns!=null?{runs:msg.compareRuns}:null))
 :__wmods.team_rec_core.evaluateBanOptimizationAlert(gd,msg.battles||[],Boolean(msg.gauntlet),msg.recTeam||[],msg.liveBansByUid||{},msg.moveNamesZh||{},{runs:(msg.optSim&&msg.optSim.runs)||msg.compareRuns||120,seed:msg.seed||42,speedFarm:Boolean(msg.speedFarm),optSim:msg.optSim||null
 })
 const elapsedMs=(typeof performance!=="undefined"&&performance.now?performance.now():Date.now()) - t0
@@ -18438,7 +18753,7 @@ const reqMode=String((recommendReq&&recommendReq.mode)||"recommend")
 if(reqMode==="recommend"){const result=await __wmods.teambuilder.recommendFromRequestAsync(gd,recommendReq,{onProgress},evaluateJobs)
 const topRec=result&&result.recommendations&&result.recommendations[0]?result.recommendations[0]:null
 const boxWinRate=topRec?Number(topRec.win_rate)||0:0
-const needGlobal=Boolean(boxWinRate<lowWinThreshold&&globalRecommendReq&&globalRecommendReq.candidate_pool&&globalRecommendReq.candidate_pool.length)
+const needGlobal=false
 let banAlert={showAlert:false,hasDiff:false,reason:"no_win",liveWinRate:null,optWinRate:null,deltaWinRate:0,items:[],diffItems:[]
 }
 if(boxWinRate>0&&topRec&&topRec.team&&topRec.team.length){onProgress({pct:needGlobal?94:97,label:"校验变化技收益"})
@@ -18460,13 +18775,13 @@ self.postMessage({reqId,ok:true,action:"recommend",result,banAlert,globalResult,
 return
 }
 onProgress({pct:12,label:"构建模式模拟参数"})
-const result=__wmods.side_modes.dispatchSideModeRequest(gd,recommendReq,{onProgress})
+const result=reqMode==="recommend_underground"?await __wmods.side_modes.recommendUndergroundFromRequestCo(gd,recommendReq,{onProgress}):reqMode==="recommend_tower"?await __wmods.side_modes.recommendTowerFromRequestCo(gd,recommendReq,{onProgress}):__wmods.side_modes.dispatchSideModeRequest(gd,recommendReq,{onProgress})
 const topRaidWin=reqMode==="recommend_raid"?Number(result&&result.recommendations&&result.recommendations[0]&&result.recommendations[0].win_rate)||0:1
-const needGlobal=Boolean(reqMode==="recommend_raid"&&topRaidWin<lowWinThreshold&&globalRecommendReq&&globalRecommendReq.candidate_pool&&globalRecommendReq.candidate_pool.length)
+const needGlobal=false
 onProgress({pct:needGlobal?93:94,label:"校验变化技收益"})
-const banAlert=__wmods.team_rec_core.evaluateSideModeBanOptimizationAlert(gd,recommendReq,result,msg.liveBansByUid||{},msg.moveNamesZh||{},{seed:recommendReq.seed||42})
+const banAlert=await __wmods.team_rec_core.evaluateSideModeBanOptimizationAlertCo(gd,recommendReq,result,msg.liveBansByUid||{},msg.moveNamesZh||{},{seed:recommendReq.seed||42})
 if(reqMode==="recommend_underground"){onProgress({pct:97,label:"评估最优起始层与预计耗时"})
-__wmods.team_rec_core.attachUndergroundAdviceToResult(gd,recommendReq,result,{banAlert,liveBansByUid:msg.liveBansByUid||{}
+await __wmods.team_rec_core.attachUndergroundAdviceToResultCo(gd,recommendReq,result,{banAlert,liveBansByUid:msg.liveBansByUid||{}
 })
 }
 let globalResult=null
@@ -18492,6 +18807,7 @@ let cachedPokemonNamesZh=null
 let appliedNamesRef=null
 let nextRequestId=1
 let cachedMainGameData=null
+const TURBO_ENGINE_ID="e54f9f014bee7"
 const pendingRequests=new Map()
 function readPokemonNamesZh(){if(cachedPokemonNamesZh)return cachedPokemonNamesZh
 const rawMap=targetWindow?.I18N_DATA?.["zh-Hans"]?.pokemon
@@ -18647,6 +18963,7 @@ abortError.name="AbortError"
 for(const job of localJobs){
 if(kind&&job.kind!==kind)continue
 job.cancelled=abortError
+job.abort?.()
 job.reject?.(abortError)
 localJobs.delete(job)
 }
@@ -18881,7 +19198,229 @@ if(runningByKey.get(key)?.job===job)runningByKey.delete(key)
 runningByKey.set(key,{job,promise})
 return promise
 }
+// ---- 配套扩展：装了就交给它用多线程算，没装或断开就在页面里算 ----
+const turbo={port:null,state:"none",threads:0,engine:"",version:"",names:false,jobs:new Map(),seq:1,lastSeen:0,listeners:new Set(),tries:0}
+const turboChanged=()=>{
+for(const fn of turbo.listeners){
+try{
+fn()
+}catch{}
+}
+}
+function turboSend(msg){
+turbo.port.postMessage(typeof msg==="string"?msg:JSON.stringify(msg))
+}
+function turboLost(){
+const waiting=Array.from(turbo.jobs.values())
+turbo.jobs.clear()
+turbo.names=false
+if(turbo.state!=="old")turbo.state="none"
+turboChanged()
+for(const item of waiting)item.fallback()
+// 扩展可能只是重启了，过一会儿再找它
+if(turbo.tries++<20)targetWindow.setTimeout(()=>{
+if(turbo.state==="none")turboSend("reconnect")
+},3000)
+}
+// 这段在扩展的沙盒里运行：开两组线程，一组给手动计算，一组给提前计算
+function turboHost(boot, send) {
+const engineUrl = URL.createObjectURL(new Blob([boot.engine], { type: "text/javascript" }))
+const cores = Math.max(1, Math.floor(navigator.hardwareConcurrency || 2))
+const HELPERS = { fg: Math.min(12, Math.max(0, cores - 1)), bg: Math.min(6, Math.max(0, Math.floor(cores / 2) - 1)) }
+const IDLE_MS = { fg: 180000, bg: 45000 }
+
+// 类型数组经过扩展通道会变成普通对象，先转成数组
+const pack2 = value => JSON.stringify(value, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))
+
+class Lane {
+  constructor(kind, session, pack) {
+    this.kind = kind
+    this.session = session
+    this.pack = pack
+    this.jobs = new Map()
+    this.primary = null
+    this.helpers = []
+    this.idle = 0
+  }
+
+  start() {
+    if (this.primary) return
+    const primary = (this.primary = new Worker(engineUrl))
+    this.fresh = true
+    primary.onmessage = ev => {
+      const d = ev.data || {}
+      if (!this.jobs.has(d.reqId)) return
+      if (d.type !== "progress") this.jobs.delete(d.reqId)
+      this.session.send({ t: "msg", data: d })
+      if (!this.jobs.size) this.rest()
+    }
+    primary.onerror = err => {
+      const ids = [...this.jobs.keys()]
+      this.stop()
+      this.jobs.clear()
+      for (const id of ids) this.session.send({ t: "crash", id, error: String(err?.message || "线程出错") })
+    }
+    for (let i = 0; i < HELPERS[this.kind]; i++) {
+      const helper = new Worker(engineUrl)
+      const link = new MessageChannel()
+      helper.postMessage({ action: "help", port: link.port1, packJson: this.pack }, [link.port1])
+      primary.postMessage({ action: "attach", port: link.port2 }, [link.port2])
+      this.helpers.push(helper)
+    }
+  }
+
+  run(msg) {
+    clearTimeout(this.idle)
+    this.start()
+    this.jobs.set(msg.reqId, msg)
+    this.post(msg)
+  }
+
+  post(msg) {
+    const extra = this.fresh ? { packJson: this.pack } : {}
+    this.fresh = false
+    this.primary.postMessage({ ...msg, ...extra, pokemonNamesZh: this.session.names || null })
+  }
+
+  cancel(id) {
+    if (!this.jobs.delete(id)) return
+    // 线程正忙着算不要的东西，直接换一组新的，剩下的任务重发
+    this.stop()
+    this.start()
+    for (const msg of this.jobs.values()) this.post(msg)
+    if (!this.jobs.size) this.rest()
+  }
+
+  rest() {
+    clearTimeout(this.idle)
+    this.idle = setTimeout(() => { if (!this.jobs.size) this.stop() }, IDLE_MS[this.kind])
+  }
+
+  stop() {
+    clearTimeout(this.idle)
+    this.primary?.terminate()
+    for (const h of this.helpers) h.terminate()
+    this.primary = null
+    this.helpers = []
+  }
+}
+
+const session = { names: null, send: msg => send(pack2(msg)) }
+const lanes = { fg: new Lane("fg", session, boot.pack), bg: new Lane("bg", session, boot.pack) }
+setInterval(() => {
+  if (lanes.fg.jobs.size || lanes.bg.jobs.size) session.send({ t: "alive" })
+}, 2000)
+session.send({ t: "ready", engine: boot.id, threads: HELPERS.fg + 1, version: boot.version })
+return raw => {
+  const msg = JSON.parse(raw)
+  if (msg.t === "names") session.names = msg.names
+  else if (msg.t === "run") lanes[msg.lane === "bg" ? "bg" : "fg"].run(msg.data)
+  else if (msg.t === "cancel") for (const lane of Object.values(lanes)) lane.cancel(msg.id)
+  else if (msg.t === "warm") {
+    lanes.fg.start()
+    if (!lanes.fg.jobs.size) lanes.fg.rest()
+  }
+}
+}
+function connectTurbo(){
+if(typeof targetWindow.MessageChannel!=="function"||typeof targetWindow.postMessage!=="function")return
+const link=new targetWindow.MessageChannel()
+turbo.port=link.port1
+link.port1.onmessage=ev=>{
+let msg
+try{
+msg=JSON.parse(ev.data)
+}catch{
+return
+}
+turbo.lastSeen=Date.now()
+if(msg.t==="shell"){
+// 扩展只是个空壳，计算代码每次由脚本传过去，所以脚本更新后扩展不用换
+turboSend({t:"boot",id:TURBO_ENGINE_ID,host:String(turboHost),engine:workerSource,pack:typeof packJson==="string"?packJson:JSON.stringify(packJson)})
+return
+}
+if(msg.t==="ready"){
+turbo.engine=msg.engine
+turbo.threads=msg.threads
+turbo.version=msg.version
+turbo.names=false
+turbo.state=msg.engine===TURBO_ENGINE_ID?"on":"old"
+turbo.tries=0
+if(turbo.state==="on")turboSend({t:"warm"})
+turboChanged()
+return
+}
+if(msg.t==="down")return turboLost()
+if(msg.t==="crash"){
+const item=turbo.jobs.get(msg.id)
+turbo.jobs.delete(msg.id)
+item?.fallback()
+return
+}
+if(msg.t!=="msg")return
+const d=msg.data
+const item=turbo.jobs.get(d.reqId)
+if(!item)return
+if(d.type==="progress"){
+item.onProgress?.({pct:Number(d.pct)||0,label:String(d.label||"")})
+return
+}
+turbo.jobs.delete(d.reqId)
+if(d.ok)item.resolve(d)
+else item.fallback()
+}
+targetWindow.postMessage({pkcTurbo:"hello"},targetWindow.location.origin,[link.port2])
+targetWindow.setInterval(()=>{
+// 有任务却 12 秒没有任何回音：当作扩展断开
+if(turbo.jobs.size&&Date.now() - turbo.lastSeen>12000)turboLost()
+},3000)
+}
 function startLocalJob(payload,job={kind:payload.kind||"default",cancelled:null,reject:null}){
+if(turbo.state!=="on")return startPageJob(payload,job)
+localJobs.add(job)
+const background=isBackgroundJob(job)
+if(!background)for(const kind of BACKGROUND_KINDS)cancelPending(kind,"让位给手动计算")
+localJobs.add(job)
+const{onProgress,kind,...wire}=payload
+const id=turbo.seq++
+return new Promise((resolve,reject)=>{
+const done=fn=>value=>{
+localJobs.delete(job)
+fn(value)
+if(!isBackgroundJob(job)&&!foregroundBusy(null)){
+try{
+idleHook?.()
+}catch{}
+}
+}
+job.reject=done(reject)
+job.abort=()=>{
+if(turbo.jobs.delete(id)){
+try{
+turboSend({t:"cancel",id})
+}catch{}
+}
+}
+turbo.jobs.set(id,{onProgress,resolve:done(resolve),fallback(){
+if(job.cancelled)return
+startPageJob(payload,job).then(done(resolve),done(reject))
+}})
+turbo.lastSeen=Date.now()
+try{
+if(!turbo.names){
+const names=readPokemonNamesZh()
+if(names){
+turboSend({t:"names",names})
+turbo.names=true
+}
+}
+turboSend({t:"run",lane:background?"bg":"fg",data:{...wire,reqId:id}})
+}catch{
+turboLost()
+}
+})
+}
+function startPageJob(payload,job={kind:payload.kind||"default",cancelled:null,reject:null}){
 localJobs.add(job)
 const usesCoop=payload.action!=="recommend"||String(payload.recommendReq?.mode||"recommend")!=="recommend"
 const background=BACKGROUND_KINDS.has(job.kind)
@@ -19038,8 +19577,15 @@ helpersLinkedTo=null
 cancelPending(null,"页面卸载")
 }
 targetWindow?.addEventListener?.("pagehide",handlePageHide)
+connectTurbo()
 return{getMainGameData:ensureMainGameData,
 cancelPending,
+turboInfo(){
+return turbo
+},
+onTurbo(fn){
+turbo.listeners.add(fn)
+},
 isThreadless(){
 return threadsBlocked
 },
@@ -19067,7 +19613,27 @@ const TOWER_BODY_SEL="#pkc-tr-tower-body"
 function injectStyles(documentRef,fontFamily){if(documentRef.getElementById("pkc-team-rec-styles"))return
 const styleElement=documentRef.createElement("style")
 styleElement.id="pkc-team-rec-styles"
-styleElement.textContent=`.pkc-tr-panel,.pkc-tr-panel *{box-sizing:border-box;font-family:${fontFamily}}.pkc-tr-panel{margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(99,179,237,0.34);background:rgba(18,24,39,0.92);color:#e9eef8;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:8px}.pkc-tr-panel.is-evt{margin:6px 0 8px;padding:8px 10px}.pkc-tr-panel.is-evt.is-standby{margin:4px 0 6px;padding:6px 9px;gap:4px}:root[data-theme="light"] .pkc-tr-panel{background:#f8fafc;border-color:rgba(37,99,235,0.3);color:#0f172a}.pkc-tr-body{display:flex;flex-direction:column;gap:8px}.pkc-tr-panel[hidden],.pkc-tr-body[hidden],.pkc-tr-btn[hidden],.pkc-tr-select[hidden],.pkc-tr-strategy[hidden],.pkc-tr-chk[hidden]{display:none !important}.pkc-tr-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}.pkc-tr-title-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}.pkc-tr-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(99,179,237,0.18);border:1px solid rgba(99,179,237,0.45);color:#90cdf4;white-space:nowrap}:root[data-theme="light"] .pkc-tr-badge{background:rgba(37,99,235,0.12);border-color:rgba(37,99,235,0.4);color:#1d4ed8}.pkc-tr-stage-title{font-weight:700;font-size:12.5px;color:#f8fafc;overflow-wrap:anywhere}:root[data-theme="light"] .pkc-tr-stage-title{color:#0f172a}.pkc-tr-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:5px}.pkc-tr-select{height:26px;max-width:240px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.9);color:#e9eef8;font:inherit;font-size:11.5px}:root[data-theme="light"] .pkc-tr-select{background:#ffffff;border-color:rgba(15,23,42,0.22);color:#0f172a}.pkc-tr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.06);color:inherit;font:inherit;font-size:11.5px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap;touch-action:manipulation}.pkc-tr-btn.is-primary{background:linear-gradient(135deg,rgba(37,99,235,0.92),rgba(14,165,233,0.88));border-color:rgba(125,211,252,0.78);color:#ffffff;font-weight:700;box-shadow:0 1px 4px rgba(14,165,233,0.25)}.pkc-tr-btn.is-primary:hover:not(:disabled){background:linear-gradient(135deg,rgba(59,130,246,0.98),rgba(2,132,199,0.95));border-color:#bae6fd}.pkc-tr-btn.is-stop{background:rgba(220,38,38,0.26);border-color:rgba(248,113,113,0.85);color:#fecaca;font-weight:700}.pkc-tr-btn.is-stop:hover:not(:disabled){background:rgba(220,38,38,0.4);border-color:#fca5a5;color:#ffffff}:root[data-theme="light"] .pkc-tr-btn.is-primary{background:linear-gradient(135deg,#2563eb,#0284c7);border-color:#1d4ed8;color:#ffffff}:root[data-theme="light"] .pkc-tr-btn.is-primary:hover:not(:disabled){background:linear-gradient(135deg,#1d4ed8,#0369a1);border-color:#1e40af}:root[data-theme="light"] .pkc-tr-btn.is-stop{background:rgba(220,38,38,0.14);border-color:#dc2626;color:#b91c1c}:root[data-theme="light"] .pkc-tr-btn.is-stop:hover:not(:disabled){background:rgba(220,38,38,0.22);border-color:#b91c1c}.pkc-tr-btn:hover{background:rgba(99,179,237,0.16);border-color:rgba(99,179,237,0.55)}.pkc-tr-btn.is-on{background:rgba(99,179,237,0.22);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-btn{background:rgba(15,23,42,0.05);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-strategy{display:inline-flex;align-items:center;max-width:100%;height:26px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.04);overflow:hidden;font:inherit}.pkc-tr-strat-label{padding:0 7px;font-size:11px;color:#9aa6c1;border-right:1px solid rgba(148,163,196,0.22);line-height:24px;user-select:none;white-space:nowrap}.pkc-tr-strat-wrap{display:inline-flex;height:100%}.pkc-tr-strat-wrap.is-disabled{cursor:not-allowed}.pkc-tr-strat-opt{appearance:none;height:100%;padding:0 8px;border:0;background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;touch-action:manipulation}.pkc-tr-strat-opt:hover:not(:disabled){background:rgba(99,179,237,0.14)}.pkc-tr-strat-opt.is-on{background:rgba(99,179,237,0.24);color:#bee3f8}.pkc-tr-strat-opt:disabled{opacity:0.48;pointer-events:none}:root[data-theme="light"] .pkc-tr-strategy{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-strat-label{color:#64748b;border-right-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-strat-opt.is-on{background:rgba(37,99,235,0.14);color:#1d4ed8}.pkc-tr-ban-alert{padding:8px 10px;border-radius:8px;border:1.5px solid rgba(251,191,36,0.78);background:rgba(245,158,11,0.15);color:#fef3c7;display:flex;flex-direction:column;gap:4px}:root[data-theme="light"] .pkc-tr-ban-alert{background:rgba(245,158,11,0.12);border-color:#d97706;color:#78350f}.pkc-tr-ban-alert-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.pkc-tr-ban-alert-hd{flex:1 1 auto;font-weight:700;font-size:12px;color:#fbbf24}:root[data-theme="light"] .pkc-tr-ban-alert-hd{color:#b45309}.pkc-tr-ban-alert-list{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px}.pkc-tr-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-metrics{color:#475569}.pkc-tr-metrics b{color:#5cd69d;font-weight:700}:root[data-theme="light"] .pkc-tr-metrics b{color:#059669}.pkc-tr-prog{display:flex;flex-direction:column;gap:5px;padding:2px 0}.pkc-tr-prog-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#cbd5e1}.pkc-tr-prog-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pkc-tr-prog-pct{font-weight:700;font-variant-numeric:tabular-nums;color:#90cdf4;flex:none}.pkc-tr-prog-track{width:100%;height:6px;border-radius:999px;overflow:hidden;background:rgba(148,163,196,0.2)}.pkc-tr-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#3b82f6,#5cd69d);transition:width 0.14s ease-out}:root[data-theme="light"] .pkc-tr-prog-row{color:#475569}:root[data-theme="light"] .pkc-tr-prog-pct{color:#1d4ed8}:root[data-theme="light"] .pkc-tr-prog-track{background:rgba(15,23,42,0.1)}.pkc-tr-msg{padding:5px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:rgba(99,179,237,0.14);border:1px solid rgba(99,179,237,0.35);color:#bee3f8}.pkc-tr-msg.is-warn{background:rgba(248,113,113,0.14);border-color:rgba(248,113,113,0.45);color:#fecaca}.pkc-tr-msg.is-dirty{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;background:rgba(245,158,11,0.15);border-color:rgba(251,191,36,0.55);color:#fde68a}.pkc-tr-standby{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;padding:1px 0}:root[data-theme="light"] .pkc-tr-msg{background:rgba(37,99,235,0.08);color:#1e40af}:root[data-theme="light"] .pkc-tr-msg.is-warn{background:rgba(239,68,68,0.08);color:#b91c1c}:root[data-theme="light"] .pkc-tr-msg.is-dirty{background:rgba(245,158,11,0.12);border-color:rgba(217,119,6,0.5);color:#92400e}.pkc-tr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px}.pkc-tr-card{appearance:none;text-align:left;display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.045);color:inherit;cursor:pointer;transition:border-color 0.12s,background 0.12s,transform 0.08s}.pkc-tr-card:hover{border-color:rgba(99,179,237,0.7);background:rgba(99,179,237,0.11)}.pkc-tr-card.is-in-party{border-color:rgba(92,214,157,0.55);background:rgba(92,214,157,0.09)}.pkc-tr-card.is-need-unequip{border-color:rgba(251,191,36,0.55)}:root[data-theme="light"] .pkc-tr-card{background:#ffffff;border-color:rgba(15,23,42,0.16)}:root[data-theme="light"] .pkc-tr-card:hover{background:#eff6ff;border-color:#2563eb}.pkc-tr-card.is-global{cursor:default}.pkc-tr-card.is-global:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-global:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-card-top{display:flex;align-items:center;gap:6px;min-width:0}.pkc-tr-spr{width:30px;height:30px;object-fit:contain;image-rendering:pixelated;flex:none}.pkc-tr-card-meta{display:flex;flex-direction:column;min-width:0;flex:1}.pkc-tr-card-name{font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pkc-tr-card-sub{font-size:10.5px;color:#9aa6c1;display:flex;flex-wrap:wrap;gap:4px;align-items:center}:root[data-theme="light"] .pkc-tr-card-sub{color:#64748b}.pkc-tr-tags{display:flex;flex-wrap:wrap;gap:3px;align-items:center}.pkc-tr-tag{display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;line-height:1.4;background:rgba(148,163,196,0.16);color:#cbd5e1}.pkc-tr-tag.is-in{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-unequip{background:rgba(251,191,36,0.2);color:#fde68a}.pkc-tr-tag.is-ban{background:rgba(239,68,68,0.18);color:#fca5a5}.pkc-tr-tag.is-unban{background:rgba(45,212,191,0.18);color:#5eead4}.pkc-tr-tag.is-diff{border:1px dashed rgba(251,191,36,0.8)}.pkc-tr-tag.is-owned{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-family{background:rgba(251,191,36,0.18);color:#fde68a}.pkc-tr-tag.is-missing{background:rgba(148,163,196,0.18);color:#94a3b8}:root[data-theme="light"] .pkc-tr-tag.is-in{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-unequip{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-ban{color:#b91c1c}:root[data-theme="light"] .pkc-tr-tag.is-unban{background:rgba(13,148,136,0.14);color:#0f766e}:root[data-theme="light"] .pkc-tr-tag.is-owned{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-family{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-missing{color:#475569}.pkc-tr-global{margin-top:0;padding:8px 10px;border-radius:8px;border-top:1px solid rgba(148,163,196,0.28);background:rgba(15,23,42,0.42);display:flex;flex-direction:column;gap:7px}.pkc-tr-global-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-global{background:rgba(15,23,42,0.035);border-top-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-global-hd{color:#475569}.pkc-tr-hint{font-size:11px;color:#9aa6c1}#modal-root.open{z-index:65}.pkc-tr-card-wrap{position:relative;display:flex;flex-direction:column;min-width:0}.pkc-tr-card-wrap>.pkc-tr-card{width:100%;height:100%}.pkc-tr-card-wrap>.pkc-tr-card .pkc-tr-card-top{padding-right:40px}.pkc-tr-card.is-readonly{cursor:default}.pkc-tr-card.is-readonly:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-readonly:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-detail-btn{position:absolute;top:5px;right:5px;z-index:2;appearance:none;padding:1px 6px;border-radius:5px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.78);color:#cbd5e1;font:inherit;font-size:10px;font-weight:700;line-height:1.45;cursor:pointer}.pkc-tr-detail-btn:hover{border-color:#63b3ed;background:rgba(59,130,246,0.25);color:#ffffff}:root[data-theme="light"] .pkc-tr-detail-btn{background:rgba(241,245,249,0.94);border-color:rgba(15,23,42,0.2);color:#334155}:root[data-theme="light"] .pkc-tr-detail-btn:hover{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}.pkc-tr-ban-link{appearance:none;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:5px;border:1px solid rgba(251,191,36,0.55);background:rgba(251,191,36,0.14);color:inherit;font:inherit;font-size:11.5px;cursor:pointer;text-align:left}.pkc-tr-ban-link:hover{border-color:#fbbf24;background:rgba(251,191,36,0.26)}:root[data-theme="light"] .pkc-tr-ban-link{border-color:rgba(217,119,6,0.5);background:rgba(245,158,11,0.14)}:root[data-theme="light"] .pkc-tr-ban-link:hover{background:rgba(245,158,11,0.26)}.pkc-tr-waves{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.pkc-tr-wave-btn{appearance:none;padding:3px 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.05);color:inherit;font:inherit;font-size:11px;font-weight:600;cursor:pointer}.pkc-tr-wave-btn.is-on{background:rgba(99,179,237,0.24);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-wave-btn{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}:root[data-theme="light"] .pkc-tr-wave-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-btn.is-apply{background:rgba(92,214,157,0.2);border-color:rgba(92,214,157,0.65);color:#a7f3d0}.pkc-tr-btn.is-apply:hover{background:rgba(92,214,157,0.32);border-color:#34d399}.pkc-tr-btn:disabled{opacity:0.55;cursor:not-allowed}:root[data-theme="light"] .pkc-tr-btn.is-apply{background:rgba(16,185,129,0.14);border-color:#059669;color:#047857}.pkc-tr-chk{display:inline-flex;align-items:center;gap:3px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.28);background:rgba(255,255,255,0.04);font-size:11px;font-weight:600;line-height:1.3;color:inherit;cursor:pointer;white-space:normal;user-select:none;touch-action:manipulation}.pkc-tr-chk input{margin:0;width:13px;height:13px;accent-color:#3b82f6;cursor:pointer}.pkc-tr-chk[hidden]{display:none}:root[data-theme="light"] .pkc-tr-chk{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}.pkc-tr-ban-alert.is-growth{border-color:rgba(56,189,248,0.62);background:rgba(14,165,233,0.13);color:#e0f2fe}.pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#7dd3fc}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth{border-color:#0284c7;background:rgba(14,165,233,0.09);color:#0c4a6e}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#0369a1}.pkc-tr-ban-alert.is-bloc-nuke{border-color:rgba(251,146,60,0.85);background:rgba(234,88,12,0.16);color:#ffedd5}.pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#fdba74}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke{border-color:#ea580c;background:rgba(249,115,22,0.12);color:#7c2d12}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#c2410c}.pkc-tr-tag.is-growth{background:rgba(56,189,248,0.2);color:#7dd3fc}.pkc-tr-tag.is-bloc-ban{background:rgba(249,115,22,0.24);color:#fdba74}:root[data-theme="light"] .pkc-tr-tag.is-growth{background:rgba(2,132,199,0.13);color:#0369a1}:root[data-theme="light"] .pkc-tr-tag.is-bloc-ban{background:rgba(234,88,12,0.14);color:#c2410c}.pkc-tr-plate-tip{padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(147,197,253,0.12);border:1px solid rgba(147,197,253,0.35);color:#bfdbfe}:root[data-theme="light"] .pkc-tr-plate-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.28);color:#1e40af}.pkc-ug-start-tip{box-sizing:border-box;font-family:${fontFamily};margin:0 12px 8px;padding:5px 10px;border-radius:6px;border:1px solid rgba(99,179,237,0.32);background:rgba(15,23,42,0.72);color:#cbd5e1;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.pkc-ug-start-tip[hidden],.ug-bay:not(.idle):not(.run) .pkc-ug-start-tip{display:none !important}.pkc-ug-start-tip.is-run{border-color:rgba(92,214,157,0.38);background:rgba(6,78,59,0.25)}:root[data-theme="light"] .pkc-ug-start-tip.is-run{border-color:rgba(5,150,105,0.35);background:rgba(16,185,129,0.08);color:#065f46}.pkc-ug-plan-bays{display:flex;flex-direction:column;gap:8px}.pkc-ug-plan-bay{padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.035);display:flex;flex-direction:column;gap:6px}:root[data-theme="light"] .pkc-ug-plan-bay{background:#ffffff;border-color:rgba(15,23,42,0.14)}.pkc-ug-plan-bay-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;font-size:12px}.pkc-ug-plan-locks-wrap,.pkc-ug-plan-content{display:flex;flex-direction:column;gap:6px}.pkc-ug-plan-locks-wrap[hidden],.pkc-ug-plan-locks[hidden]{display:none !important}.pkc-ug-plan-locks{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}.pkc-ug-plan-lock-lbl{font-size:11px;color:#9ca3af;font-weight:600}:root[data-theme="light"] .pkc-ug-plan-lock-lbl{color:#4b5563}.pkc-ug-plan-bay.is-ignored{opacity:0.68}.pkc-ug-start-tip.is-evt{margin:6px 0 0}:root[data-theme="light"] .pkc-ug-start-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.26);color:#1e3a8a}@media (max-width: 900px),(max-height: 780px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(34dvh,256px);overflow-y:auto;overscroll-behavior:contain;padding-right:2px;scrollbar-width:thin}}@media (max-width: 900px){.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip}}@media (max-width: 640px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(24dvh,180px)}.pkc-tr-panel{padding:7px 9px;gap:6px}.pkc-tr-panel.is-evt.is-standby{padding:5px 8px;gap:3px}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-head{flex-wrap:nowrap}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-title-wrap{flex:1 1 0}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-ctrl{width:auto;margin-left:auto;flex:none}.pkc-tr-ctrl{width:100%;gap:5px}.pkc-tr-select{max-width:100%;flex:1 1 100%;height:30px}.pkc-tr-btn,.pkc-tr-strategy{min-height:30px;height:auto;font-size:11px}.pkc-tr-strategy{max-width:100%;flex-wrap:wrap}.pkc-tr-strat-label{padding:0 5px}.pkc-tr-strat-opt{min-height:28px;padding:2px 7px;font-size:11px}.pkc-tr-btn.is-primary,.pkc-tr-btn.is-stop,.pkc-tr-btn.is-apply{min-height:34px;height:auto;padding:5px 11px;max-width:100%;white-space:normal;text-align:center}#pkc-ug-planner .pkc-tr-metrics .pkc-tr-btn.is-apply{flex:1 1 100%}.pkc-tr-chk{min-height:32px;height:auto;padding:4px 8px;font-size:11px;max-width:100%}.pkc-ug-plan-locks{gap:6px 8px}.pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pkc-tr-card{padding:5px 6px;gap:3px}.pkc-tr-spr{width:26px;height:26px}.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip;margin:0 8px 6px;padding:5px 8px;font-size:11.5px}.pkc-ug-start-tip.is-evt{margin:4px 0 0}}@media (max-width: 330px){.pkc-tr-cards{grid-template-columns:minmax(0,1fr)}}.pkc-mz-chip{appearance:none;cursor:pointer;flex:none}.pkc-mz-chip[hidden],#pkc-mz-pop[hidden]{display:none !important}.pkc-mz-chip:hover,.pkc-mz-chip[aria-expanded="true"]{border-color:rgba(192,132,252,.7)}.pkc-mz-chip:focus-visible{outline:2px solid #c084fc;outline-offset:2px}#pkc-mz-pop{position:fixed;z-index:2147483004;width:min(860px,calc(100vw - 16px));margin:0;overflow:auto;overscroll-behavior:contain;background:#121827;box-shadow:0 14px 36px rgba(0,0,0,.55)}:root[data-theme="light"] #pkc-mz-pop{background:#f8fafc;box-shadow:0 14px 34px rgba(15,23,42,.22)}html.sleeping #pkc-mz-pop{display:none !important}.pkc-mz-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.pkc-mz-top>b{font-size:14px}.pkc-mz-sp{flex:1}.pkc-mz-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.pkc-mz-col{display:flex;flex-direction:column;gap:7px;min-width:0}.pkc-mz-hd{display:flex;align-items:baseline;gap:8px;font-size:13px}.pkc-mz-rate{font-size:16px;font-weight:800;color:#fbbf24}.pkc-mz-rate.is-good{color:#5cd69d}.pkc-mz-rate.is-bad{color:#fc8181}:root[data-theme="light"] .pkc-mz-rate{color:#b45309}:root[data-theme="light"] .pkc-mz-rate.is-good{color:#059669}:root[data-theme="light"] .pkc-mz-rate.is-bad{color:#dc2626}#pkc-mz-pop .pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.pkc-mz-alts{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid rgba(148,163,196,.25)}.pkc-mz-row{display:flex;flex-direction:column;gap:4px;padding:7px 8px;border:1px solid rgba(148,163,196,.2);border-radius:9px}.pkc-mz-six{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}.pkc-mz-mon{appearance:none;display:flex;flex-direction:column;align-items:center;gap:1px;min-width:0;padding:3px 1px;border:0;border-radius:7px;background:rgba(148,163,196,.08);color:inherit;font:inherit;text-align:center}button.pkc-mz-mon{cursor:pointer}button.pkc-mz-mon:hover{background:rgba(148,163,196,.18)}button.pkc-mz-mon:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}.pkc-mz-mon .pkc-tr-spr{width:36px;height:36px;object-fit:contain}.pkc-mz-nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;font-weight:600}.pkc-mz-nt{white-space:pre;font-size:10px;line-height:1.25;color:#9aa6c1}.pkc-mz-mon.is-need .pkc-mz-nt{color:#7dd3fc}.pkc-mz-mon.is-ok .pkc-mz-nt{color:#5cd69d;font-weight:800}.pkc-mz-mon.is-lent .pkc-mz-nt{color:#fbbf24}.pkc-mz-mon.is-miss .pkc-mz-nt{color:#f9a8d4;font-weight:700}:root[data-theme="light"] .pkc-mz-mon.is-miss .pkc-mz-nt{color:#be185d}:root[data-theme="light"] .pkc-mz-nt{color:#64748b}:root[data-theme="light"] .pkc-mz-mon.is-need .pkc-mz-nt{color:#0369a1}:root[data-theme="light"] .pkc-mz-mon.is-ok .pkc-mz-nt{color:#047857}:root[data-theme="light"] .pkc-mz-mon.is-lent .pkc-mz-nt{color:#b45309}@media (max-width:640px){.pkc-mz-cols{grid-template-columns:minmax(0,1fr)}}@media (min-width:761px){#pkc-team-rec-screen [data-mz-go]{display:none !important}}`
+styleElement.textContent=`.pkc-tr-panel,.pkc-tr-panel *{box-sizing:border-box;font-family:${fontFamily}}.pkc-tr-panel{margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(99,179,237,0.34);background:rgba(18,24,39,0.92);color:#e9eef8;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:8px}.pkc-tr-panel.is-evt{margin:6px 0 8px;padding:8px 10px}.pkc-tr-panel.is-evt.is-standby{margin:4px 0 6px;padding:6px 9px;gap:4px}:root[data-theme="light"] .pkc-tr-panel{background:#f8fafc;border-color:rgba(37,99,235,0.3);color:#0f172a}.pkc-tr-body{display:flex;flex-direction:column;gap:8px}.pkc-tr-panel[hidden],.pkc-tr-body[hidden],.pkc-tr-btn[hidden],.pkc-tr-select[hidden],.pkc-tr-strategy[hidden],.pkc-tr-chk[hidden]{display:none !important}.pkc-tr-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}.pkc-tr-title-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}.pkc-tr-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(99,179,237,0.18);border:1px solid rgba(99,179,237,0.45);color:#90cdf4;white-space:nowrap}:root[data-theme="light"] .pkc-tr-badge{background:rgba(37,99,235,0.12);border-color:rgba(37,99,235,0.4);color:#1d4ed8}.pkc-tr-stage-title{font-weight:700;font-size:12.5px;color:#f8fafc;overflow-wrap:anywhere}:root[data-theme="light"] .pkc-tr-stage-title{color:#0f172a}.pkc-tr-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:5px}.pkc-tr-select{height:26px;max-width:240px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.9);color:#e9eef8;font:inherit;font-size:11.5px}:root[data-theme="light"] .pkc-tr-select{background:#ffffff;border-color:rgba(15,23,42,0.22);color:#0f172a}.pkc-tr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.06);color:inherit;font:inherit;font-size:11.5px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap;touch-action:manipulation}.pkc-tr-btn.is-primary{background:linear-gradient(135deg,rgba(37,99,235,0.92),rgba(14,165,233,0.88));border-color:rgba(125,211,252,0.78);color:#ffffff;font-weight:700;box-shadow:0 1px 4px rgba(14,165,233,0.25)}.pkc-tr-btn.is-primary:hover:not(:disabled){background:linear-gradient(135deg,rgba(59,130,246,0.98),rgba(2,132,199,0.95));border-color:#bae6fd}.pkc-tr-btn.is-stop{background:rgba(220,38,38,0.26);border-color:rgba(248,113,113,0.85);color:#fecaca;font-weight:700}.pkc-tr-btn.is-stop:hover:not(:disabled){background:rgba(220,38,38,0.4);border-color:#fca5a5;color:#ffffff}:root[data-theme="light"] .pkc-tr-btn.is-primary{background:linear-gradient(135deg,#2563eb,#0284c7);border-color:#1d4ed8;color:#ffffff}:root[data-theme="light"] .pkc-tr-btn.is-primary:hover:not(:disabled){background:linear-gradient(135deg,#1d4ed8,#0369a1);border-color:#1e40af}:root[data-theme="light"] .pkc-tr-btn.is-stop{background:rgba(220,38,38,0.14);border-color:#dc2626;color:#b91c1c}:root[data-theme="light"] .pkc-tr-btn.is-stop:hover:not(:disabled){background:rgba(220,38,38,0.22);border-color:#b91c1c}.pkc-tr-btn:hover{background:rgba(99,179,237,0.16);border-color:rgba(99,179,237,0.55)}.pkc-tr-btn.is-on{background:rgba(99,179,237,0.22);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-btn{background:rgba(15,23,42,0.05);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-strategy{display:inline-flex;align-items:center;max-width:100%;height:26px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.04);overflow:hidden;font:inherit}.pkc-tr-strat-label{padding:0 7px;font-size:11px;color:#9aa6c1;border-right:1px solid rgba(148,163,196,0.22);line-height:24px;user-select:none;white-space:nowrap}.pkc-tr-strat-wrap{display:inline-flex;height:100%}.pkc-tr-strat-wrap.is-disabled{cursor:not-allowed}.pkc-tr-strat-opt{appearance:none;height:100%;padding:0 8px;border:0;background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;touch-action:manipulation}.pkc-tr-strat-opt:hover:not(:disabled){background:rgba(99,179,237,0.14)}.pkc-tr-strat-opt.is-on{background:rgba(99,179,237,0.24);color:#bee3f8}.pkc-tr-strat-opt:disabled{opacity:0.48;pointer-events:none}:root[data-theme="light"] .pkc-tr-strategy{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.2)}:root[data-theme="light"] .pkc-tr-strat-label{color:#64748b;border-right-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-strat-opt.is-on{background:rgba(37,99,235,0.14);color:#1d4ed8}.pkc-tr-ban-alert{padding:8px 10px;border-radius:8px;border:1.5px solid rgba(251,191,36,0.78);background:rgba(245,158,11,0.15);color:#fef3c7;display:flex;flex-direction:column;gap:4px}:root[data-theme="light"] .pkc-tr-ban-alert{background:rgba(245,158,11,0.12);border-color:#d97706;color:#78350f}.pkc-tr-ban-alert-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.pkc-tr-ban-alert-hd{flex:1 1 auto;font-weight:700;font-size:12px;color:#fbbf24}:root[data-theme="light"] .pkc-tr-ban-alert-hd{color:#b45309}.pkc-tr-ban-alert-list{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px}.pkc-tr-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-metrics{color:#475569}.pkc-tr-metrics b{color:#5cd69d;font-weight:700}:root[data-theme="light"] .pkc-tr-metrics b{color:#059669}.pkc-tr-prog{display:flex;flex-direction:column;gap:5px;padding:2px 0}.pkc-tr-prog-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#cbd5e1}.pkc-tr-prog-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pkc-tr-prog-pct{font-weight:700;font-variant-numeric:tabular-nums;color:#90cdf4;flex:none}.pkc-tr-prog-track{width:100%;height:6px;border-radius:999px;overflow:hidden;background:rgba(148,163,196,0.2)}.pkc-tr-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#3b82f6,#5cd69d);transition:width 0.14s ease-out}:root[data-theme="light"] .pkc-tr-prog-row{color:#475569}:root[data-theme="light"] .pkc-tr-prog-pct{color:#1d4ed8}:root[data-theme="light"] .pkc-tr-prog-track{background:rgba(15,23,42,0.1)}.pkc-tr-msg{padding:5px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:rgba(99,179,237,0.14);border:1px solid rgba(99,179,237,0.35);color:#bee3f8}.pkc-tr-msg.is-warn{background:rgba(248,113,113,0.14);border-color:rgba(248,113,113,0.45);color:#fecaca}.pkc-tr-msg.is-dirty{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;background:rgba(245,158,11,0.15);border-color:rgba(251,191,36,0.55);color:#fde68a}.pkc-tr-standby{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;padding:1px 0}:root[data-theme="light"] .pkc-tr-msg{background:rgba(37,99,235,0.08);color:#1e40af}:root[data-theme="light"] .pkc-tr-msg.is-warn{background:rgba(239,68,68,0.08);color:#b91c1c}:root[data-theme="light"] .pkc-tr-msg.is-dirty{background:rgba(245,158,11,0.12);border-color:rgba(217,119,6,0.5);color:#92400e}.pkc-tr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px}.pkc-tr-card{appearance:none;text-align:left;display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.045);color:inherit;cursor:pointer;transition:border-color 0.12s,background 0.12s,transform 0.08s}.pkc-tr-card:hover{border-color:rgba(99,179,237,0.7);background:rgba(99,179,237,0.11)}.pkc-tr-card.is-in-party{border-color:rgba(92,214,157,0.55);background:rgba(92,214,157,0.09)}.pkc-tr-card.is-need-unequip{border-color:rgba(251,191,36,0.55)}:root[data-theme="light"] .pkc-tr-card{background:#ffffff;border-color:rgba(15,23,42,0.16)}:root[data-theme="light"] .pkc-tr-card:hover{background:#eff6ff;border-color:#2563eb}.pkc-tr-card.is-global{cursor:default}.pkc-tr-card.is-global:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-global:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-card-top{display:flex;align-items:center;gap:6px;min-width:0}.pkc-tr-spr{width:30px;height:30px;object-fit:contain;image-rendering:pixelated;flex:none}.pkc-tr-card-meta{display:flex;flex-direction:column;min-width:0;flex:1}.pkc-tr-card-name{font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pkc-tr-card-sub{font-size:10.5px;color:#9aa6c1;display:flex;flex-wrap:wrap;gap:4px;align-items:center}:root[data-theme="light"] .pkc-tr-card-sub{color:#64748b}.pkc-tr-tags{display:flex;flex-wrap:wrap;gap:3px;align-items:center}.pkc-tr-tag{display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;line-height:1.4;background:rgba(148,163,196,0.16);color:#cbd5e1}.pkc-tr-tag.is-in{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-unequip{background:rgba(251,191,36,0.2);color:#fde68a}.pkc-tr-tag.is-ban{background:rgba(239,68,68,0.18);color:#fca5a5}.pkc-tr-tag.is-unban{background:rgba(45,212,191,0.18);color:#5eead4}.pkc-tr-tag.is-diff{border:1px dashed rgba(251,191,36,0.8)}.pkc-tr-tag.is-owned{background:rgba(92,214,157,0.2);color:#6ee7b7}.pkc-tr-tag.is-family{background:rgba(251,191,36,0.18);color:#fde68a}.pkc-tr-tag.is-missing{background:rgba(148,163,196,0.18);color:#94a3b8}:root[data-theme="light"] .pkc-tr-tag.is-in{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-unequip{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-ban{color:#b91c1c}:root[data-theme="light"] .pkc-tr-tag.is-unban{background:rgba(13,148,136,0.14);color:#0f766e}:root[data-theme="light"] .pkc-tr-tag.is-owned{color:#047857}:root[data-theme="light"] .pkc-tr-tag.is-family{color:#b45309}:root[data-theme="light"] .pkc-tr-tag.is-missing{color:#475569}.pkc-tr-global{margin-top:0;padding:8px 10px;border-radius:8px;border-top:1px solid rgba(148,163,196,0.28);background:rgba(15,23,42,0.42);display:flex;flex-direction:column;gap:7px}.pkc-tr-global-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11.5px;color:#cbd5e1}:root[data-theme="light"] .pkc-tr-global{background:rgba(15,23,42,0.035);border-top-color:rgba(15,23,42,0.14)}:root[data-theme="light"] .pkc-tr-global-hd{color:#475569}.pkc-tr-hint{font-size:11px;color:#9aa6c1}#modal-root.open{z-index:65}.pkc-tr-card-wrap{position:relative;display:flex;flex-direction:column;min-width:0}.pkc-tr-card-wrap>.pkc-tr-card{width:100%;height:100%}.pkc-tr-card-wrap>.pkc-tr-card .pkc-tr-card-top{padding-right:40px}.pkc-tr-card.is-readonly{cursor:default}.pkc-tr-card.is-readonly:hover{border-color:rgba(148,163,196,0.25);background:rgba(255,255,255,0.045)}:root[data-theme="light"] .pkc-tr-card.is-readonly:hover{background:#ffffff;border-color:rgba(15,23,42,0.16)}.pkc-tr-detail-btn{position:absolute;top:5px;right:5px;z-index:2;appearance:none;padding:1px 6px;border-radius:5px;border:1px solid rgba(148,163,196,0.35);background:rgba(15,23,42,0.78);color:#cbd5e1;font:inherit;font-size:10px;font-weight:700;line-height:1.45;cursor:pointer}.pkc-tr-detail-btn:hover{border-color:#63b3ed;background:rgba(59,130,246,0.25);color:#ffffff}:root[data-theme="light"] .pkc-tr-detail-btn{background:rgba(241,245,249,0.94);border-color:rgba(15,23,42,0.2);color:#334155}:root[data-theme="light"] .pkc-tr-detail-btn:hover{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}.pkc-tr-ban-link{appearance:none;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:5px;border:1px solid rgba(251,191,36,0.55);background:rgba(251,191,36,0.14);color:inherit;font:inherit;font-size:11.5px;cursor:pointer;text-align:left}.pkc-tr-ban-link:hover{border-color:#fbbf24;background:rgba(251,191,36,0.26)}:root[data-theme="light"] .pkc-tr-ban-link{border-color:rgba(217,119,6,0.5);background:rgba(245,158,11,0.14)}:root[data-theme="light"] .pkc-tr-ban-link:hover{background:rgba(245,158,11,0.26)}.pkc-tr-waves{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.pkc-tr-wave-btn{appearance:none;padding:3px 9px;border-radius:6px;border:1px solid rgba(148,163,196,0.35);background:rgba(255,255,255,0.05);color:inherit;font:inherit;font-size:11px;font-weight:600;cursor:pointer}.pkc-tr-wave-btn.is-on{background:rgba(99,179,237,0.24);border-color:#63b3ed;color:#bee3f8}:root[data-theme="light"] .pkc-tr-wave-btn{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}:root[data-theme="light"] .pkc-tr-wave-btn.is-on{background:rgba(37,99,235,0.14);border-color:#2563eb;color:#1d4ed8}.pkc-tr-btn.is-apply{background:rgba(92,214,157,0.2);border-color:rgba(92,214,157,0.65);color:#a7f3d0}.pkc-tr-btn.is-apply:hover{background:rgba(92,214,157,0.32);border-color:#34d399}.pkc-tr-btn:disabled{opacity:0.55;cursor:not-allowed}:root[data-theme="light"] .pkc-tr-btn.is-apply{background:rgba(16,185,129,0.14);border-color:#059669;color:#047857}.pkc-tr-chk{display:inline-flex;align-items:center;gap:3px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,196,0.28);background:rgba(255,255,255,0.04);font-size:11px;font-weight:600;line-height:1.3;color:inherit;cursor:pointer;white-space:normal;user-select:none;touch-action:manipulation}.pkc-tr-chk input{margin:0;width:13px;height:13px;accent-color:#3b82f6;cursor:pointer}.pkc-tr-chk[hidden]{display:none}:root[data-theme="light"] .pkc-tr-chk{background:rgba(15,23,42,0.04);border-color:rgba(15,23,42,0.18)}.pkc-tr-ban-alert.is-growth{border-color:rgba(56,189,248,0.62);background:rgba(14,165,233,0.13);color:#e0f2fe}.pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#7dd3fc}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth{border-color:#0284c7;background:rgba(14,165,233,0.09);color:#0c4a6e}:root[data-theme="light"] .pkc-tr-ban-alert.is-growth .pkc-tr-ban-alert-hd{color:#0369a1}.pkc-tr-ban-alert.is-bloc-nuke{border-color:rgba(251,146,60,0.85);background:rgba(234,88,12,0.16);color:#ffedd5}.pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#fdba74}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke{border-color:#ea580c;background:rgba(249,115,22,0.12);color:#7c2d12}:root[data-theme="light"] .pkc-tr-ban-alert.is-bloc-nuke .pkc-tr-ban-alert-hd{color:#c2410c}.pkc-tr-tag.is-growth{background:rgba(56,189,248,0.2);color:#7dd3fc}.pkc-tr-tag.is-bloc-ban{background:rgba(249,115,22,0.24);color:#fdba74}:root[data-theme="light"] .pkc-tr-tag.is-growth{background:rgba(2,132,199,0.13);color:#0369a1}:root[data-theme="light"] .pkc-tr-tag.is-bloc-ban{background:rgba(234,88,12,0.14);color:#c2410c}.pkc-tr-plate-tip{padding:4px 8px;border-radius:6px;font-size:11px;background:rgba(147,197,253,0.12);border:1px solid rgba(147,197,253,0.35);color:#bfdbfe}:root[data-theme="light"] .pkc-tr-plate-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.28);color:#1e40af}.pkc-ug-start-tip{box-sizing:border-box;font-family:${fontFamily};margin:0 12px 8px;padding:5px 10px;border-radius:6px;border:1px solid rgba(99,179,237,0.32);background:rgba(15,23,42,0.72);color:#cbd5e1;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.pkc-ug-start-tip[hidden],.ug-bay:not(.idle):not(.run) .pkc-ug-start-tip{display:none !important}.pkc-ug-start-tip.is-run{border-color:rgba(92,214,157,0.38);background:rgba(6,78,59,0.25)}:root[data-theme="light"] .pkc-ug-start-tip.is-run{border-color:rgba(5,150,105,0.35);background:rgba(16,185,129,0.08);color:#065f46}.pkc-ug-plan-bays{display:flex;flex-direction:column;gap:8px}.pkc-ug-plan-bay{padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,196,0.25);background:rgba(255,255,255,0.035);display:flex;flex-direction:column;gap:6px}:root[data-theme="light"] .pkc-ug-plan-bay{background:#ffffff;border-color:rgba(15,23,42,0.14)}.pkc-ug-plan-bay-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;font-size:12px}.pkc-ug-plan-locks-wrap,.pkc-ug-plan-content{display:flex;flex-direction:column;gap:6px}.pkc-ug-plan-locks-wrap[hidden],.pkc-ug-plan-locks[hidden]{display:none !important}.pkc-ug-plan-locks{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}.pkc-ug-plan-lock-lbl{font-size:11px;color:#9ca3af;font-weight:600}:root[data-theme="light"] .pkc-ug-plan-lock-lbl{color:#4b5563}.pkc-ug-plan-bay.is-ignored{opacity:0.68}.pkc-ug-start-tip.is-evt{margin:6px 0 0}:root[data-theme="light"] .pkc-ug-start-tip{background:rgba(37,99,235,0.07);border-color:rgba(37,99,235,0.26);color:#1e3a8a}@media (max-width: 900px),(max-height: 780px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(34dvh,256px);overflow-y:auto;overscroll-behavior:contain;padding-right:2px;scrollbar-width:thin}}@media (max-width: 900px){.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip}}@media (max-width: 640px){#pkc-team-rec-evt .pkc-tr-body{max-height:min(24dvh,180px)}.pkc-tr-panel{padding:7px 9px;gap:6px}.pkc-tr-panel.is-evt.is-standby{padding:5px 8px;gap:3px}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-head{flex-wrap:nowrap}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-title-wrap{flex:1 1 0}.pkc-tr-panel:has(>.pkc-tr-body[hidden]) .pkc-tr-ctrl{width:auto;margin-left:auto;flex:none}.pkc-tr-ctrl{width:100%;gap:5px}.pkc-tr-select{max-width:100%;flex:1 1 100%;height:30px}.pkc-tr-btn,.pkc-tr-strategy{min-height:30px;height:auto;font-size:11px}.pkc-tr-strategy{max-width:100%;flex-wrap:wrap}.pkc-tr-strat-label{padding:0 5px}.pkc-tr-strat-opt{min-height:28px;padding:2px 7px;font-size:11px}.pkc-tr-btn.is-primary,.pkc-tr-btn.is-stop,.pkc-tr-btn.is-apply{min-height:34px;height:auto;padding:5px 11px;max-width:100%;white-space:normal;text-align:center}#pkc-ug-planner .pkc-tr-metrics .pkc-tr-btn.is-apply{flex:1 1 100%}.pkc-tr-chk{min-height:32px;height:auto;padding:4px 8px;font-size:11px;max-width:100%}.pkc-ug-plan-locks{gap:6px 8px}.pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pkc-tr-card{padding:5px 6px;gap:3px}.pkc-tr-spr{width:26px;height:26px}.pkc-ug-start-tip{white-space:normal;overflow:visible;text-overflow:clip;margin:0 8px 6px;padding:5px 8px;font-size:11.5px}.pkc-ug-start-tip.is-evt{margin:4px 0 0}}@media (max-width: 330px){.pkc-tr-cards{grid-template-columns:minmax(0,1fr)}}#pkc-cg{margin:14px 0 0;padding:12px;gap:9px;display:flex;flex-direction:column}
+.pkc-cg-types{display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:5px}
+.pkc-cg-type{appearance:none;position:relative;display:flex;flex-direction:column;align-items:center;gap:1px;padding:4px 2px 3px;border-radius:8px;border:1px solid rgba(148,163,196,.28);border-left:4px solid var(--tc);background:rgba(148,163,196,.08);color:inherit;font:700 12px/1.3 inherit;font-family:inherit;cursor:pointer}
+.pkc-cg-type small{font-size:10px;font-weight:600;opacity:.75}
+.pkc-cg-type:hover{background:rgba(148,163,196,.18)}
+.pkc-cg-type.is-on{background:color-mix(in srgb,var(--tc) 30%,transparent);border-color:var(--tc)}
+.pkc-cg-type:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
+.pkc-cg-rec{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:12.5px}
+.pkc-cg-rec input{width:64px;font:inherit;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,196,.5);background:rgba(148,163,196,.12);color:inherit}
+.pkc-cg-list{display:flex;flex-direction:column;gap:9px}
+.pkc-cg-step{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:9px;border:1px solid rgba(148,163,196,.25)}
+.pkc-cg-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 9px;font-size:12px}
+.pkc-cg-top b{font-size:15px}
+.pkc-cg-tag{padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;color:#0b1220;background:#5cd69d}
+.pkc-cg-tag.is-train{background:#7dd3fc}
+.pkc-cg-tag.is-theory{background:#f9a8d4}
+.pkc-cg-tag.is-far{background:#cbd5e1}
+.pkc-cg-nodes{display:flex;flex-wrap:wrap;gap:4px 6px;font-size:11.5px}
+.pkc-cg-node{padding:2px 7px;border-radius:6px;background:rgba(148,163,196,.13)}
+.pkc-cg-node.is-big{box-shadow:inset 0 0 0 1px rgba(251,191,36,.7)}
+.pkc-mz-chip{appearance:none;cursor:pointer;flex:none}.pkc-mz-chip[hidden],#pkc-mz-pop[hidden]{display:none !important}.pkc-mz-chip:hover,.pkc-mz-chip[aria-expanded="true"]{border-color:rgba(192,132,252,.7)}.pkc-mz-chip:focus-visible{outline:2px solid #c084fc;outline-offset:2px}#pkc-mz-pop{position:fixed;z-index:2147483004;width:min(860px,calc(100vw - 16px));margin:0;overflow:auto;overscroll-behavior:contain;background:#121827;box-shadow:0 14px 36px rgba(0,0,0,.55)}:root[data-theme="light"] #pkc-mz-pop{background:#f8fafc;box-shadow:0 14px 34px rgba(15,23,42,.22)}html.sleeping #pkc-mz-pop{display:none !important}.pkc-mz-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.pkc-mz-top>b{font-size:14px}.pkc-mz-sp{flex:1}.pkc-mz-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.pkc-mz-col{display:flex;flex-direction:column;gap:7px;min-width:0}.pkc-mz-hd{display:flex;align-items:baseline;gap:8px;font-size:13px}.pkc-mz-rate{font-size:16px;font-weight:800;color:#fbbf24}.pkc-mz-rate.is-good{color:#5cd69d}.pkc-mz-rate.is-bad{color:#fc8181}:root[data-theme="light"] .pkc-mz-rate{color:#b45309}:root[data-theme="light"] .pkc-mz-rate.is-good{color:#059669}:root[data-theme="light"] .pkc-mz-rate.is-bad{color:#dc2626}#pkc-mz-pop .pkc-tr-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.pkc-mz-alts{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid rgba(148,163,196,.25)}.pkc-mz-row{display:flex;flex-direction:column;gap:4px;padding:7px 8px;border:1px solid rgba(148,163,196,.2);border-radius:9px}.pkc-mz-six{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}.pkc-mz-mon{appearance:none;display:flex;flex-direction:column;align-items:center;gap:1px;min-width:0;padding:3px 1px;border:0;border-radius:7px;background:rgba(148,163,196,.08);color:inherit;font:inherit;text-align:center}button.pkc-mz-mon{cursor:pointer}button.pkc-mz-mon:hover{background:rgba(148,163,196,.18)}button.pkc-mz-mon:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}.pkc-mz-mon .pkc-tr-spr{width:36px;height:36px;object-fit:contain}.pkc-mz-nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;font-weight:600}.pkc-mz-nt{white-space:pre;font-size:10px;line-height:1.25;color:#9aa6c1}.pkc-mz-mon.is-need .pkc-mz-nt{color:#7dd3fc}.pkc-mz-mon.is-ok .pkc-mz-nt{color:#5cd69d;font-weight:800}.pkc-mz-mon.is-lent .pkc-mz-nt{color:#fbbf24}.pkc-mz-mon.is-miss .pkc-mz-nt{color:#f9a8d4;font-weight:700}:root[data-theme="light"] .pkc-mz-mon.is-miss .pkc-mz-nt{color:#be185d}:root[data-theme="light"] .pkc-mz-nt{color:#64748b}:root[data-theme="light"] .pkc-mz-mon.is-need .pkc-mz-nt{color:#0369a1}:root[data-theme="light"] .pkc-mz-mon.is-ok .pkc-mz-nt{color:#047857}:root[data-theme="light"] .pkc-mz-mon.is-lent .pkc-mz-nt{color:#b45309}@media (max-width:640px){.pkc-mz-cols{grid-template-columns:minmax(0,1fr)}}@media (min-width:761px){#pkc-team-rec-screen [data-mz-go]{display:none !important}}`
 ;(documentRef.head||documentRef.documentElement).appendChild(styleElement)
 }
 const{cssEscape,sleepRaf,findPcCellWithScroll,dispatchNativePointer}=PKC_HELPER_SHARED
@@ -19320,9 +19886,33 @@ let screenSearchDepth=readSavedSearchDepth()
 let evtSearchDepth=screenSearchDepth
 let towerSearchDepth=screenSearchDepth
 let raidBorrowMode=readSavedRaidBorrowMode()
-let screenCollapsed=true
+const FOLD_STORAGE_KEY="pkc_turbo_folds_v1"
+const folds=(()=>{
+try{
+return JSON.parse(targetWindow.localStorage?.getItem?.(FOLD_STORAGE_KEY)||"{}")||{}
+}catch{
+return{}
+}
+})()
+function saveFold(name,value){
+if(folds[name]===value)return
+folds[name]=value
+try{
+targetWindow.localStorage?.setItem?.(FOLD_STORAGE_KEY,JSON.stringify(folds))
+}catch{}
+}
+// 连上拓展就自动算，没连上就留着按钮自己点
+const turboOn=()=>bridge.turboInfo?.()?.state==="on"
+const autoText=text=>turboOn()?String(text||"").replace("请点击按钮重新计算","正在重新计算"):String(text||"")
+let screenCollapsed=folds.screen??true
 let evtCollapsed=false
-let towerCollapsed=true
+let towerCollapsed=folds.tower??true
+function applyAutoFolds(){
+if(!turboOn())return
+if(folds.screen===undefined)screenCollapsed=false
+if(folds.tower===undefined)towerCollapsed=false
+if(folds.ug===undefined)ugPlanCollapsed=false
+}
 let screenBansDirty=false
 let towerBansDirty=false
 let evtBansDirty=false
@@ -19352,6 +19942,54 @@ slotState.dirtyNotice=customNotice||"设置已更改，请点击按钮重新计�
 if(kind==="screen")lastScreenRenderSig=""
 else if(kind==="tower")lastTowerRenderSig=""
 else if(kind==="evt")lastEvtPartySig=""
+}
+// 打开页面或改了设置就自动算，不用点按钮
+const autoRun={evt:{key:"",timer:0,visit:0},tower:{key:"",timer:0,visit:0},screen:{key:"",timer:0,visit:0},ug:{key:"",timer:0,visit:0}}
+function panelShowing(kind){
+if(!isModuleEnabled||applyingTeam)return false
+if(kind==="evt")return!evtCollapsed&&Boolean(documentRef.getElementById("evt-pick")?.classList?.contains("open"))
+if(kind==="tower")return!towerCollapsed&&isTowerScreenActive()
+if(kind==="screen")return!screenCollapsed&&Boolean(documentRef.getElementById("screen-team")?.classList?.contains("active"))
+return!ugPlanCollapsed&&!ugPlanState.applying&&ugScreenShowing()
+}
+function ugScreenShowing(){
+const root=documentRef.getElementById("ug-root")
+const host=root?.closest?.(".screen")||documentRef.getElementById("screen-underground")
+return Boolean(root&&(!host||host.classList.contains("active")))
+}
+function scheduleAutoRun(kind){
+const auto=autoRun[kind]
+if(!turboOn()||!auto||!panelShowing(kind))return
+const wanted=autoRunKey(kind)
+if(!wanted||wanted===auto.key)return
+targetWindow.clearTimeout(auto.timer)
+auto.timer=targetWindow.setTimeout(()=>{
+const key=autoRunKey(kind)
+if(!turboOn()||!key||key===auto.key||!panelShowing(kind))return
+auto.key=key
+if(kind==="ug")runUgPlanner()
+else runRecommendation(kind,getActiveSpecForKind(kind),getSearchDepthForKind(kind),{force:true})
+},auto.key?350:30)
+}
+function autoRunKey(kind){
+const auto=autoRun[kind]
+if(kind==="ug"){
+const root=documentRef.getElementById("ug-root")
+const saveState=readSave()
+if(!root||!saveState||!root.querySelector(".ug-bay.idle[data-bay]")||!(core.readUndergroundQuotaState(saveState).remainingRuns>0))return""
+return`${auto.visit}|${ugPlanState.settingsSeq||0}`
+}
+const spec=getActiveSpecForKind(kind)
+if(!spec||spec.mode==="unsupported_11c")return""
+return`${auto.visit}|${makeStageKey(kind,spec)}|${getSearchDepthForKind(kind)}|${stateMap[kind].strategy}|${stateMap[kind].settingsSeq||0}`
+}
+// 离开页面后再进来，按最新的仓库重新算（没变化的话直接出上次的结果）
+function autoRunLeft(kind){
+const auto=autoRun[kind]
+if(!auto.key)return
+auto.key=""
+auto.visit++
+targetWindow.clearTimeout(auto.timer)
 }
 function prepareStagePreview(kind,stageSpec,saveOverride=null){const slotState=stateMap[kind]
 if(!slotState||!stageSpec||stageSpec.mode==="unsupported_11c")return
@@ -19407,6 +20045,9 @@ slotState.msgWarn=false
 renderPanel(kind)
 }
 function syncRunActionBtn(button,loading,hasResult,isPlanner=false){if(!button)return
+const auto=turboOn()
+button.style.display=auto?"none":""
+if(auto)return
 button.classList.toggle("is-stop",Boolean(loading))
 button.classList.toggle("is-primary",!loading)
 if(loading){button.textContent=isPlanner?"■ 停止规划":"■ 停止计算"
@@ -19851,7 +20492,7 @@ return`建议 ${recFloor} 层出发（当前 ${actualFrom} 层${theoText}） · 
 let ugRunTickTimer=0
 const ugRunTipMeta=new Map()
 const initialUgPrefs=readSavedUgPlanPrefs(screenSearchDepth)
-let ugPlanCollapsed=true
+let ugPlanCollapsed=folds.ug??true
 let ugPlanStrategy=initialUgPrefs.strategy
 let ugPlanDepth=initialUgPrefs.depth
 let ugPlanIncludeFriends=initialUgPrefs.includeFriends
@@ -20069,6 +20710,7 @@ panel.innerHTML=`
             `
 baysBox.before(panel)
 panel.querySelector("#pkc-ugp-fold")?.addEventListener("click",()=>{ugPlanCollapsed=!ugPlanCollapsed
+saveFold("ug",ugPlanCollapsed)
 if(ugPlanCollapsed&&ugPlanState.loading){stopUgPlanner()
 return
 }
@@ -20406,7 +21048,12 @@ renderUgPlannerPanel()
 syncUndergroundBays()
 }
 }
-function renderUgPlannerPanel(){if(!isModuleEnabled)return
+function renderUgPlannerPanel(){
+renderUgPlannerBody()
+syncTurboBadge(documentRef.getElementById("pkc-ug-planner"))
+scheduleAutoRun("ug")
+}
+function renderUgPlannerBody(){if(!isModuleEnabled)return
 const panel=ensureUgPlannerPanel()
 if(!panel)return
 const saveState=readSave()
@@ -20485,7 +21132,7 @@ if(lkChk.checked!==nextLocked)lkChk.checked=nextLocked
 if(ignoreRowEl)ignoreRowEl.hidden=!anyIgnoreVisible
 if(lockRowEl)lockRowEl.hidden=!anyLockVisible
 const msgHtml=ugPlanState.msg?`<div class="pkc-tr-msg${ugPlanState.msgWarn?" is-warn":""}">${esc(ugPlanState.msg)}</div>`:""
-const dirtyHtml=!ugPlanState.loading&&ugPlanState.result&&ugPlanState.settingsDirty?`<div class="pkc-tr-msg is-dirty"><span>设置已更改，请点击按钮重新计算方案。</span><button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">↻ 重新统筹规划</button></div>`:""
+const dirtyHtml=!ugPlanState.loading&&ugPlanState.result&&ugPlanState.settingsDirty?`<div class="pkc-tr-msg is-dirty"><span>${autoText("设置已更改，请点击按钮重新计算方案。")}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">↻ 重新统筹规划</button>`}</div>`:""
 const res=ugPlanState.result
 if(ugPlanState.loading){const pct=Math.max(0,Math.min(99,Math.round(ugPlanState.progressPct||0)))
 const existingProg=contentEl.querySelector(".pkc-tr-prog")
@@ -20500,8 +21147,8 @@ return
 contentEl.innerHTML=`<div class="pkc-tr-prog"><div class="pkc-tr-prog-row"><span class="pkc-tr-prog-label">${esc(ugPlanState.progressLabel||"正在规划")}</span><span class="pkc-tr-prog-pct">${pct}%</span></div><div class="pkc-tr-prog-track"><div class="pkc-tr-prog-fill" style="width:${pct}%"></div></div></div>`
 return
 }
-if(ugPlanState.error){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-msg is-warn">${esc(ugPlanState.error)}</div><div class="pkc-tr-standby"><span class="pkc-tr-hint">请检查筛选或槽位设置后重新尝试。</span><button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button></div>`
-}else if(!res){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">勾选上方忽略/锁定槽位与策略后，点击按钮按当前空闲槽与剩余次数生成方案。</span><button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button></div>`
+if(ugPlanState.error){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-msg is-warn">${esc(ugPlanState.error)}</div><div class="pkc-tr-standby"><span class="pkc-tr-hint">请检查筛选或槽位设置后重新尝试。</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button>`}</div>`
+}else if(!res){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"有空闲槽位和剩余次数时会自动规划。":"勾选上方忽略/锁定槽位与策略后，点击按钮按当前空闲槽与剩余次数生成方案。"}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button>`}</div>`
 }else{const nowMs=Date.now()
 const gameData=bridge.getMainGameData()
 const kalosUnlocked=saveState?core.isKalosUnlocked(saveState,catalog):true
@@ -20556,6 +21203,7 @@ for(const runCta of contentEl.querySelectorAll("[data-ugp-trigger-run]")){runCta
 }
 function syncUndergroundBays(){if(!isModuleEnabled||applyingTeam||ugPlanState.applying)return
 const ugRoot=documentRef.getElementById("ug-root")
+if(!ugScreenShowing())autoRunLeft("ug")
 if(!ugRoot){stopUgRunTick()
 return
 }
@@ -21175,6 +21823,7 @@ if(saveState)selectedStorySpec=core.detectStoryContextFromSave(saveState,catalog
 if(selectedStorySpec)runRecommendation("screen",selectedStorySpec,screenSearchDepth,{force:true})
 })
 foldButton.addEventListener("click",()=>{screenCollapsed=!screenCollapsed
+saveFold("screen",screenCollapsed)
 if(screenCollapsed){if(stateMap.screen.loading)stopRecommendation("screen")
 else renderPanel("screen")
 return
@@ -21403,6 +22052,7 @@ selectedTowerSpec={mode:"tower",weekKey,isNight:false,autoSwitch:saveState?.auto
 if(selectedTowerSpec)runRecommendation("tower",selectedTowerSpec,towerSearchDepth,{force:true})
 })
 foldButton.addEventListener("click",()=>{towerCollapsed=!towerCollapsed
+saveFold("tower",towerCollapsed)
 if(towerCollapsed){if(stateMap.tower.loading)stopRecommendation("tower")
 else renderPanel("tower")
 return
@@ -21978,7 +22628,37 @@ if(added)renderPanel(kind)
 })
 }
 }
-function renderPanel(kind){if(!isModuleEnabled)return
+function renderPanel(kind){
+renderPanelBody(kind)
+syncTurboBadge(documentRef.getElementById(kind==="evt"?"pkc-team-rec-evt":kind==="tower"?"pkc-team-rec-tower":"pkc-team-rec-screen"))
+scheduleAutoRun(kind)
+}
+// 标出现在是多线程还是单线程在算
+function syncTurboBadge(panel){
+const first=panel?.querySelector?.(".pkc-tr-badge")
+if(!first)return
+let tag=panel.querySelector("[data-turbo-tag]")
+if(!tag){
+tag=documentRef.createElement("span")
+tag.dataset.turboTag="1"
+tag.className="pkc-tr-badge"
+first.after(tag)
+}
+const info=bridge.turboInfo?.()||{}
+const text=info.state==="on"?`多线程 ×${info.threads}`:info.state==="old"?"拓展需要更新":""
+if(tag.textContent!==text||!text){
+tag.style.display=text?"":"none"
+tag.textContent=text
+tag.title=info.state==="on"?"正在用加速拓展计算":info.state==="old"?"拓展版本太旧，先在页面里计算。请下载新的拓展覆盖原文件夹，再到扩展程序页面点刷新。":""
+tag.style.opacity=info.state==="on"?"1":"0.6"
+}
+}
+bridge.onTurbo?.(()=>{
+applyAutoFolds()
+for(const[kind,id]of[["evt","pkc-team-rec-evt"],["tower","pkc-team-rec-tower"],["screen","pkc-team-rec-screen"]])if(documentRef.getElementById(id))renderPanel(kind)
+if(documentRef.getElementById("pkc-ug-planner"))renderUgPlannerPanel()
+})
+function renderPanelBody(kind){if(!isModuleEnabled)return
 const isEvt=kind==="evt"
 const isTower=kind==="tower"
 if(isEvt&&currentEvtSpec?.mode==="unsupported_11c"&&currentEvtSpec.reason==="non_combat_picker"){const existingPanel=documentRef.getElementById("pkc-team-rec-evt")
@@ -22079,11 +22759,11 @@ if(activeSpec&&activeSpec.mode!=="unsupported_11c"){runRecommendation(kind,activ
 }
 const exclusionBannerHtml=formatExclusionBanner(slotState.stageReq)
 const standbyMsgHtml=slotState.msg?`<div class="pkc-tr-msg${slotState.msgWarn?" is-warn":""}">${esc(slotState.msg)}</div>`:""
-if(slotState.error){bodyElement.innerHTML=`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-msg is-warn">${esc(slotState.error)}</div><div class="pkc-tr-standby"><span class="pkc-tr-hint">调整设置后可点击按钮重试。</span><button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button></div>`
+if(slotState.error){bodyElement.innerHTML=`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-msg is-warn">${esc(slotState.error)}</div><div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"改一下设置会自动重试。":"调整设置后可点击按钮重试。"}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button>`}</div>`
 bindStandbyTriggers()
 return
 }
-if(!slotState.result){bodyElement.innerHTML=isEvt?`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">调整上方选项后，点击「▶ 开始推荐配队」开始计算。</span></div>`:`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">调整上方选项后，点击按钮计算推荐阵容。</span><button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button></div>`
+if(!slotState.result){bodyElement.innerHTML=isEvt?`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"马上开始计算。":"调整上方选项后，点击「▶ 开始推荐配队」开始计算。"}</span></div>`:`${exclusionBannerHtml}${standbyMsgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">调整上方选项后，点击按钮计算推荐阵容。</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button>`}</div>`
 bindStandbyTriggers()
 return
 }
@@ -22113,11 +22793,11 @@ const syncOptions=
 }).length,applying:applyingTeam
 }
 :null
-const dirtyBannerHtml=slotState.settingsDirty?`<div class="pkc-tr-msg is-dirty"><span>${esc(slotState.dirtyNotice||"设置已更改，请点击按钮重新计算。")}</span><button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">↻ 重新推荐配队</button></div>`:""
+const dirtyBannerHtml=slotState.settingsDirty?`<div class="pkc-tr-msg is-dirty"><span>${esc(autoText(slotState.dirtyNotice||"设置已更改，请点击按钮重新计算。"))}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">↻ 重新推荐配队</button>`}</div>`:""
 const alertHtml=`${dirtyBannerHtml}${buildBanAlertHtml(slotState.banAlert,gameData,syncOptions)}`
 const msgHtml=slotState.msg?`<div class="pkc-tr-msg${slotState.msgWarn?" is-warn":""}">${esc(slotState.msg)}</div>`:""
 if(reqMode==="recommend"||reqMode==="recommend_raid"){const topRec=slotState.result?.recommendations?.[0]
-if(!topRec){bodyElement.innerHTML=`${dirtyBannerHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">点击按钮计算推荐阵容。</span><button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button></div>`
+if(!topRec){bodyElement.innerHTML=`${dirtyBannerHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"没有找到可用的阵容。":"点击按钮计算推荐阵容。"}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-tr-trigger-run="1">▶ 开始推荐配队</button>`}</div>`
 bindStandbyTriggers()
 return
 }
@@ -22281,7 +22961,10 @@ return Boolean(hostScreen?.classList?.contains?.("active"))
 }
 function syncTowerPanel(){if(!isModuleEnabled)return
 const towerRoot=documentRef.getElementById("tower-root")
-if(!isTowerScreenActive()||!towerRoot?.querySelector(".tw-list"))return
+if(!isTowerScreenActive()||!towerRoot?.querySelector(".tw-list")){
+autoRunLeft("tower")
+return
+}
 ensureTowerPanel()
 const saveState=readSave()
 if(!saveState)return
@@ -22308,7 +22991,10 @@ refreshLiveBansForPanel("tower")
 }
 function syncScreenTeam(){if(!isModuleEnabled)return
 const screenElement=documentRef.getElementById("screen-team")
-if(!screenElement||!screenElement.classList.contains("active"))return
+if(!screenElement||!screenElement.classList.contains("active")){
+autoRunLeft("screen")
+return
+}
 ensureScreenPanel()
 const saveState=readSave()
 if(!saveState)return
@@ -22348,7 +23034,9 @@ if(documentRef.getElementById("evt-pick")?.classList?.contains("open"))syncEvtMo
 }
 function syncEvtModal(){if(!isModuleEnabled||ugPlanState.applying)return
 const evtPick=documentRef.getElementById("evt-pick")
-if(!evtPick||!evtPick.classList.contains("open")){hideUgStartTip(documentRef.getElementById("pkc-ug-evt-start-tip"))
+if(!evtPick||!evtPick.classList.contains("open")){
+autoRunLeft("evt")
+hideUgStartTip(documentRef.getElementById("pkc-ug-evt-start-tip"))
 if(lastEvtOpenSig||sessionEvtTrigger){lastEvtOpenSig=""
 evtCollapsed=false
 lastEvtPartySig=""
@@ -22578,6 +23266,279 @@ if(isTowerScreenActive()&&documentRef.querySelector("#tower-root .tw-list")){ren
 if(documentRef.getElementById("ug-root")){renderUgPlannerPanel()
 }
 }
+// ===== 糖果工厂：分属性攻略（只在连上扩展时算） =====
+const CANDY_BEST_KEY="pkc_candy_best_v1"
+const CANDY_GUIDE_KEY="pkc_candy_guide_v1"
+const CANDY_TYPES=["normal","fire","water","grass","electric","ice","fighting","poison","ground","flying","psychic","bug","rock","ghost","dragon","dark","steel","fairy"]
+const CANDY_TYPE_ZH={normal:"一般",fire:"火",water:"水",grass:"草",electric:"电",ice:"冰",fighting:"格斗",poison:"毒",ground:"地面",flying:"飞行",psychic:"超能",bug:"虫",rock:"岩石",ghost:"幽灵",dragon:"龙",dark:"恶",steel:"钢",fairy:"妖精"}
+const CANDY_TYPE_COLOR={normal:"#9fa19f",fire:"#e6623a",water:"#4a90e2",grass:"#4fae4a",electric:"#e8b90c",ice:"#4fc4d8",fighting:"#d1762a",poison:"#9a55c9",ground:"#a9743c",flying:"#7fb0e0",psychic:"#ea5a86",bug:"#96a52a",rock:"#a89d6a",ghost:"#7a5a8c",dragon:"#5a6be0",dark:"#6b5a55",steel:"#6fa0b5",fairy:"#e58ad6"}
+const CANDY_OK=0.6
+const candyGuide={type:"",running:"",token:0,pct:"0%",msg:"",data:null,html:""}
+const readJson=(key,fallback)=>{
+try{
+return JSON.parse(targetWindow.localStorage?.getItem?.(key)||"null")||fallback
+}catch{
+return fallback
+}
+}
+const writeJson=(key,value)=>{
+try{
+targetWindow.localStorage?.setItem?.(key,JSON.stringify(value))
+}catch{}
+}
+// 游戏只记总纪录和最近一次，所以这里按属性自己记
+function candyBests(saveState){
+const best=readJson(CANDY_BEST_KEY,{})
+let changed=false
+const seen=(type,floor)=>{
+if(CANDY_TYPES.includes(type)&&floor>(best[type]||0)){
+best[type]=floor
+changed=true
+}
+}
+const last=saveState?.candy?.last
+const run=saveState?.candy?.run
+if(last)seen(last.type,Math.trunc(Number(last.floor)||0))
+if(run)seen(run.type,Math.trunc(Number(run.floor)||1) - 1)
+if(changed)writeJson(CANDY_BEST_KEY,best)
+return best
+}
+function candyToday(saveState){
+const day=readJson("pokecatch.dayfile",null)
+return String(saveState?.candy?.run?.type||day?.candy?.type||"")
+}
+function candySig(saveState){
+let h=2166136261
+for(const m of saveState?.mons||[]){
+if(!m?.uid)continue
+h=Math.imul(h ^ (m.id|0),16777619)
+h=Math.imul(h ^ ((m.level|0)*8 + (m.rank|0)),16777619)
+h=Math.imul(h ^ (Number(m.taste?.up?.atk||m.taste?.up?.spa||0)|0),16777619)
+}
+return(h>>>0).toString(36)
+}
+const candyLevelAt=floor=>floor<=56?80 + 20*(floor - 1) / 55:100
+function candyReward(floor){
+const ref=Math.min(99,Math.round(candyLevelAt(floor)))
+const big=ref>=90
+const mult=floor>56?1.21**((floor - 56) / 5):1
+const n=Math.max(1,Math.round(sharedMods.side_modes.candyXpForNext(ref)*mult / (big?600000:150000)))
+const rare=floor>=10&&(floor<=30?(floor - 10)%10===0:(floor - 30)%20===0)
+return{n,big,rare,frame:floor===20||floor===40||floor===60}
+}
+const candyReady=()=>bridge.turboInfo?.()?.state==="on"
+async function runCandyGuide(type){
+const saveState=readSave()
+if(!saveState||!candyReady()||candyGuide.running===type)return
+const token=++candyGuide.token
+const alive=()=>isModuleEnabled&&token===candyGuide.token
+candyGuide.running=type
+candyGuide.msg=""
+candyGuide.pct="0%"
+renderCandyGuide()
+const sig=candySig(saveState)
+const best=candyBests(saveState)[type]||0
+try{
+const pools=core.buildCandyGuideRequests(catalog,bridge.getMainGameData(),saveState,type)
+let step=0
+const STEPS=9
+// 只留下画界面要用的东西
+const search=async(tier,target,depth)=>{
+const at=Math.min(step++,STEPS - 1)
+const res=await bridge.runRecommend({kind:"candyguide",recommendReq:{...pools.base,candidate_pool:pools[tier],target_floor:target||undefined,search_depth:depth,seed:42 + step},globalRecommendReq:null,lowWinThreshold:0,liveBansByUid:{},moveNamesZh:catalog.move_names_zh||{},onProgress:info=>{
+if(!alive())return
+candyGuide.pct=`${Math.min(99,Math.round(((at + Math.min(99,Number(info?.pct)||0) / 100) / STEPS)*100))}%`
+const el=documentRef.querySelector("#pkc-cg [data-cg-pct]")
+if(el)el.textContent=candyGuide.pct
+}})
+const rec=res?.result
+if(!rec?.team?.length)return null
+const odds={}
+for(let f=5;f<=160;f +=5)odds[f]=Number(rec.sim?.milestones?.[`F${f}`])||0
+return{tier,odds,avg:Number(rec.sim?.avg_floor)||0,team:rec.team.map(m=>({uid:m.uid,source_uid:m.source_uid,id:m.id,level:m.level,rank:m.rank||0,shiny:Boolean(m.shiny),taste:m.taste,ban:m.ban||[]}))}
+}
+const out=[]
+const data={type,sig,best,at:Date.now(),steps:out}
+const publish=()=>{
+candyGuide.data=data
+renderCandyGuide()
+}
+let next=Math.floor(best / 5)*5 + 5
+for(const tier of["now","max","theory"]){
+if(next>155)break
+// 先广搜一次，再盯着第一个过不去的节点搜
+const tries=[]
+const probe=await search(tier,out.length||tier!=="now"?next:0,"standard")
+if(!alive())return
+if(probe)tries.push(probe)
+for(let k=0;k<2;k++){
+const pick=f=>tries.reduce((a,b)=>(b.odds[f]>(a?.odds[f]??-1)?b:a),null)
+let f=next
+while(f<=155&&(pick(f)?.odds[f]||0)>=CANDY_OK)f +=5
+if(f>155)break
+const more=await search(tier,f,"deep")
+if(!alive())return
+if(more)tries.push(more)
+if(!((more?.odds[f]||0)>=CANDY_OK))break
+}
+const pick=f=>tries.reduce((a,b)=>(b.odds[f]>(a?.odds[f]??-1)?b:a),null)
+// 同一队能过的节点并成一条，用过得去的最高节点那一队
+while(next<=155){
+let top=next
+if(!((pick(next)?.odds[next]||0)>=CANDY_OK))break
+while(top + 5<=155&&(pick(top + 5)?.odds[top + 5]||0)>=CANDY_OK)top +=5
+const team=pick(top)
+out.push({from:next,to:top,tier,odds:team.odds,team:team.team})
+next=top + 5
+}
+if(tier==="theory"&&next<=155){
+const far=pick(next)
+if(far&&far.odds[next]>=0.03)out.push({from:next,to:next,tier,far:true,odds:far.odds,team:far.team})
+else data.limit=next
+}else if(tier!=="theory")data.gap=next
+publish()
+}
+const all=readJson(CANDY_GUIDE_KEY,{})
+all[type]=data
+writeJson(CANDY_GUIDE_KEY,all)
+publish()
+}catch(error){
+if(error?.name!=="AbortError"&&alive())candyGuide.msg=error?.message||"计算失败。"
+}finally{
+if(token===candyGuide.token){
+candyGuide.running=""
+renderCandyGuide()
+}
+}
+}
+function openCandyGuide(type){
+const saveState=readSave()
+if(!saveState)return
+candyGuide.type=type
+const kept=readJson(CANDY_GUIDE_KEY,{})[type]
+candyGuide.data=kept||null
+const best=candyBests(saveState)[type]||0
+if(candyGuide.running&&candyGuide.running!==type){
+candyGuide.token++
+candyGuide.running=""
+bridge.cancelPending?.("candyguide","换了属性")
+}
+renderCandyGuide()
+if(!kept||kept.sig!==candySig(saveState)||kept.best!==best)runCandyGuide(type)
+}
+const CANDY_TIER_TAG={now:["现在就能打",""],max:["练满后能打"," is-train"],theory:["要补新宝可梦"," is-theory"]}
+function candyStepHtml(step,ctx){
+const pct=f=>`${Math.round((step.odds[f]||0)*100)}%`
+const nodes=[]
+for(let f=step.from;f<=step.to;f +=5){
+const r=candyReward(f)
+nodes.push(`<span class="pkc-cg-node${r.rare||r.frame?" is-big":""}">${f} 层 · 经验糖果${r.big?"特大":"XL"}×${r.n}${r.rare?" + 神奇糖果×5":""}${r.frame?" + 头像框":""} · ${pct(f)}</span>`)
+}
+const[label,cls]=step.far?["最强阵容也很悬"," is-far"]:CANDY_TIER_TAG[step.tier]
+const kind=step.tier==="now"?"ready":step.tier==="max"?"train":"theory"
+const row=buildMegaRowsHtml([{team:step.team,win_rate:step.odds[step.to]||0}],kind,ctx).replace("<b>第 1 队</b>",`<b>能过 ${step.to} 层的概率</b>`)
+return`<section class="pkc-cg-step"><div class="pkc-cg-top"><b>${step.from===step.to?step.to:`${step.from}–${step.to}`} 层</b><span class="pkc-cg-tag${cls}">${label}</span>${step.tier==="now"&&ctx.today&&!step.far?`<button type="button" class="pkc-tr-btn" data-cg-use="${step.to}">用这队</button>`:""}</div><div class="pkc-cg-nodes">${nodes.join("")}</div>${row}</section>`
+}
+function renderCandyGuide(){
+const root=documentRef.getElementById("candy-root")
+let box=documentRef.getElementById("pkc-cg")
+const saveState=root?readSave():null
+if(!root||!saveState||!isModuleEnabled||!candyReady()||root.querySelector(".cr-note .lock,.cr-locked")){
+box?.remove()
+return
+}
+if(!box||box.previousElementSibling!==root){
+box?.remove()
+injectStyles(documentRef,UI_FONT_FAMILY)
+box=documentRef.createElement("div")
+box.id="pkc-cg"
+box.className="pkc-tr-panel"
+bindCandyGuide(box)
+root.after(box)
+candyGuide.html=""
+}
+const type=candyGuide.type
+const best=candyBests(saveState)
+const today=candyToday(saveState)
+const live=new Map((saveState.mons||[]).filter(m=>m?.uid).map(m=>[String(m.uid),m]))
+const busy=candyGuide.running===type&&type
+const chips=CANDY_TYPES.map(t=>`<button type="button" class="pkc-cg-type${t===type?" is-on":""}" style="--tc:${CANDY_TYPE_COLOR[t]}" data-cg-type="${t}" aria-pressed="${t===type}">${CANDY_TYPE_ZH[t]}<small>${t===today?"今天 · ":""}${best[t]?`${best[t]} 层`:"没记录"}</small></button>`).join("")
+let body=""
+if(type){
+const data=candyGuide.data?.type===type?candyGuide.data:null
+const ctx={live,today:t=>t===today,bans:{}}
+ctx.today=type===today
+const steps=(data?.steps||[]).filter(s=>s.to>(best[type]||0))
+const tail=!data||busy?"":data.limit?`<div class="pkc-tr-hint">${data.limit} 层往上，全图鉴练满的最强阵容也基本过不去。</div>`:""
+body=`<div class="pkc-cg-rec"><span><b>${CANDY_TYPE_ZH[type]}</b>属性打到过</span><input type="number" min="0" max="300" step="1" inputmode="numeric" value="${best[type]||0}" data-cg-best aria-label="这个属性打到过的层数"><span>层，从下一个没拿过的奖励开始。</span>${busy?`<span class="pkc-tr-hint">计算中 <span data-cg-pct>${candyGuide.pct}</span></span>`:`<button type="button" class="pkc-tr-btn" data-cg-run>重新计算</button>`}</div>${candyGuide.msg?`<div class="pkc-tr-msg is-warn">${esc(candyGuide.msg)}</div>`:""}<div class="pkc-cg-list">${steps.map(s=>candyStepHtml(s,ctx)).join("")}</div>${tail}`
+}
+const html=`<div class="pkc-mz-top"><b>分属性攻略</b><span class="pkc-tr-hint">每 5 层一个奖励。纪录会自动记，以前打的可以手动填。</span></div><div class="pkc-cg-types">${chips}</div>${body}`
+if(html===candyGuide.html)return
+if(box.contains(documentRef.activeElement)&&documentRef.activeElement?.matches?.("[data-cg-best]"))return
+candyGuide.html=html
+box.innerHTML=html
+for(const image of box.querySelectorAll("img.pkc-tr-spr"))image.addEventListener("error",()=>{
+if(image.dataset.fb&&image.src!==image.dataset.fb)image.src=image.dataset.fb
+})
+}
+function bindCandyGuide(box){
+box.addEventListener("click",ev=>{
+const at=sel=>ev.target?.closest?.(sel)
+const say=text=>{
+candyGuide.msg=text
+renderCandyGuide()
+}
+const pick=at("[data-cg-type]")
+if(pick)return openCandyGuide(pick.dataset.cgType)
+if(at("[data-cg-run]"))return void runCandyGuide(candyGuide.type)
+const detail=at("[data-detail-uid]")
+if(detail)return void openMonDetailNative(documentRef,targetWindow,detail.dataset.detailUid,say,readSave())
+const use=at("[data-cg-use]")
+if(use)useCandyTeam(Number(use.dataset.cgUse),say)
+})
+box.addEventListener("change",ev=>{
+if(!ev.target?.matches?.("[data-cg-best]"))return
+const value=Math.max(0,Math.min(300,Math.trunc(Number(ev.target.value)||0)))
+const best=candyBests(readSave())
+best[candyGuide.type]=value
+writeJson(CANDY_BEST_KEY,best)
+ev.target.blur()
+candyGuide.html=""
+openCandyGuide(candyGuide.type)
+})
+}
+// 打开游戏自己的选队界面，再填进去
+async function useCandyTeam(floor,say){
+const step=candyGuide.data?.steps?.find(s=>s.to===floor&&s.tier==="now")
+const open=documentRef.querySelector("#candy-root [data-cr-team]")
+if(!step)return
+if(!open)return say("今天的糖果工厂已经打过或正在进行，不能换队。")
+open.click()
+for(let i=0;i<20&&!documentRef.getElementById("evt-pick")?.classList?.contains("open");i++)await new Promise(done=>targetWindow.setTimeout(done,150))
+await new Promise(done=>targetWindow.setTimeout(done,400))
+let note=""
+await applyRecommendedTeam("evt",step.team,bridge.getMainGameData(),true,(text,warn)=>{
+if(warn)note=text
+})
+say(note)
+}
+const candyTimer=targetWindow.setInterval(()=>{
+if(!isModuleEnabled||documentRef.hidden)return
+const root=documentRef.getElementById("candy-root")
+if(!root){
+if(documentRef.getElementById("pkc-cg"))renderCandyGuide()
+return
+}
+const box=documentRef.getElementById("pkc-cg")
+if(!candyGuide.type||!box){
+const today=candyToday(readSave())
+if(candyReady()&&(candyGuide.type||today))openCandyGuide(candyGuide.type||today)
+else renderCandyGuide()
+}else if(candyReady()&&!candyGuide.data&&!candyGuide.running&&!candyGuide.msg)openCandyGuide(candyGuide.type)
+else renderCandyGuide()
+},1000)
+targetWindow.addEventListener?.("pagehide",()=>targetWindow.clearInterval(candyTimer))
+
 // ===== 顶栏：周二超级团体战推荐，第一级和✦异色同时算、同时显示 =====
 const MEGA_CHIP_STORE_KEY="pkc_mz_chip_v5"
 const megaChip={button:null,pop:null,open:false,zone:0,growth:false,plain:{},grown:{},sig:"",at:0,running:false,progress:"",again:false,token:0,msg:"",shown:false,timer:0}
