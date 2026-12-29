@@ -43,6 +43,13 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
+          # 粘贴密钥时常会带上空格或换行，先去掉
+          WEB_EXT_API_KEY=$(tr -d '[:space:]' <<<"$WEB_EXT_API_KEY")
+          WEB_EXT_API_SECRET=$(tr -d '[:space:]' <<<"$WEB_EXT_API_SECRET")
+          echo "::add-mask::$WEB_EXT_API_KEY"
+          echo "::add-mask::$WEB_EXT_API_SECRET"
+          [[ "$WEB_EXT_API_KEY" =~ ^user:[0-9]+:[0-9]+$ ]] || { echo "::error::AMO_JWT_ISSUER 格式不对，应该是 user:数字:数字"; exit 1; }
+          [[ "$WEB_EXT_API_SECRET" =~ ^[0-9a-f]{64}$ ]] || echo "::warning::AMO_JWT_SECRET 看起来不像 64 位的密钥，可能没复制全"
           zip -q source.zip pokecatch-helper-friends.user.js firefox/* README.md
           npx -y web-ext@10.10.0 sign --channel=unlisted --source-dir=dist --artifacts-dir=signed \
             --upload-source-code=source.zip --approval-timeout=1800000
