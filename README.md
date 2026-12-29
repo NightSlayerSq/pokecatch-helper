@@ -25,13 +25,15 @@
 
 拓展装一次就行，以后跟着脚本更新。标题旁显示「拓展需要更新」说明装的是 1.x 旧版，重新下载 zip 覆盖原文件夹，再到扩展程序页面点一下刷新。
 
-## Firefox
+## Firefox（电脑版）
 
-脚本请用油猴（Tampermonkey）装，步骤和上面一样。不要用暴力猴，脚本在里面跑不起来。
+1. 脚本用油猴（Tampermonkey）装，步骤和上面一样。不要用暴力猴，脚本在里面跑不起来。
+2. 想要多线程，用 Firefox 打开 [pokecatch-turbo-firefox.xpi](https://github.com/NightSlayerSq/pokecatch-helper/releases/download/firefox/pokecatch-turbo-firefox.xpi)，同意安装。如果变成了下载文件，打开 `about:addons`，点齿轮，选「从文件安装附加组件」。
+3. 刷新游戏，推荐配队标题旁显示「多线程 ×N」就成功了。
 
-Firefox 版加速拓展的代码在 [firefox](firefox) 文件夹，正在准备 Mozilla 签名，签好后这里会放安装链接。它自带计算代码，不从网页接收代码，不联网，不收集数据。脚本改了计算部分时会自动重新打包、签名、更新。
+需要 Firefox 142 或更新的版本。拓展经过 Mozilla 签名，会自动更新。脚本刚更新时可能会短暂显示「拓展需要更新」，这时先在页面里算，等拓展更新完就恢复。
 
-自己打包：`node firefox/build.mjs pokecatch-helper-friends.user.js dist`
+拓展自带计算代码，不联网，不收集数据。代码在 [firefox](firefox) 文件夹，自己打包：`node firefox/build.mjs pokecatch-helper-friends.user.js dist`
 
 ## 说明
 
