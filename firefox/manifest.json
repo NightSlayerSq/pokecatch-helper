@@ -1,0 +1,24 @@
+{
+  "manifest_version": 2,
+  "name": "PokeCatch 计算加速",
+  "version": "0.0.0",
+  "description": "给 Poke'Catch 辅助脚本（泥潭版）提供多线程计算。只在本机计算，不联网，不收集数据。",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "pokecatch-turbo@nightslayersq.github.io",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": { "required": ["none"] },
+      "update_url": "https://raw.githubusercontent.com/NightSlayerSq/pokecatch-helper/main/firefox/updates.json"
+    }
+  },
+  "background": { "scripts": ["host.js", "background.js"], "persistent": true },
+  "content_scripts": [
+    {
+      "matches": ["https://pokecatch-online.app/*", "https://*.pokecatch-online.pages.dev/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "content_security_policy": "default-src 'none'; script-src 'self'; worker-src 'self'; img-src 'self'",
+  "icons": { "128": "icon128.png" }
+}

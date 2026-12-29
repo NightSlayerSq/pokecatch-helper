@@ -1,0 +1,69 @@
+# 脚本更新后自动打包 Firefox 拓展，交给 Mozilla 签名，再发布出来。
+# 需要两个仓库 Secret：AMO_JWT_ISSUER、AMO_JWT_SECRET（在 addons.mozilla.org 开发者页面生成）
+name: Firefox 拓展
+on:
+  push:
+    branches: [main]
+    paths: [pokecatch-helper-friends.user.js, "firefox/**", "!firefox/updates.json", "!firefox/signed.json"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: firefox
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: 打包
+        id: build
+        run: |
+          info=$(node firefox/build.mjs pokecatch-helper-friends.user.js dist)
+          echo "$info"
+          old=$(jq -r '.content // ""' firefox/signed.json 2>/dev/null || true)
+          new=$(jq -r .content <<<"$info")
+          echo "info=$info" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version <<<"$info")" >> "$GITHUB_OUTPUT"
+          [ "$old" = "$new" ] && echo "changed=no" >> "$GITHUB_OUTPUT" || echo "changed=yes" >> "$GITHUB_OUTPUT"
+          mkdir -p out && (cd dist && zip -qr ../out/pokecatch-turbo-firefox-unsigned.zip .)
+      - uses: actions/upload-artifact@v4
+        with: { name: unsigned, path: out/pokecatch-turbo-firefox-unsigned.zip }
+      - name: 检查密钥
+        id: key
+        env:
+          ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+        run: |
+          if [ -n "$ISSUER" ]; then echo "ok=yes" >> "$GITHUB_OUTPUT"
+          else echo "ok=no" >> "$GITHUB_OUTPUT"; echo "::notice::还没设置 Mozilla 密钥，这次只打包，不签名"; fi
+      - name: 签名
+        if: steps.build.outputs.changed == 'yes' && steps.key.outputs.ok == 'yes'
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          zip -q source.zip pokecatch-helper-friends.user.js firefox/* README.md
+          npx -y web-ext@10.10.0 sign --channel=unlisted --source-dir=dist --artifacts-dir=signed \
+            --upload-source-code=source.zip --approval-timeout=1800000
+          mv signed/*.xpi pokecatch-turbo-firefox.xpi
+      - name: 发布
+        if: steps.build.outputs.changed == 'yes' && steps.key.outputs.ok == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+          INFO: ${{ steps.build.outputs.info }}
+        run: |
+          cp pokecatch-turbo-firefox.xpi "pokecatch-turbo-firefox-$VERSION.xpi"
+          gh release view firefox >/dev/null 2>&1 || gh release create firefox --title "Firefox 加速拓展" --notes "安装方法见 README。" --latest=false
+          gh release upload firefox pokecatch-turbo-firefox.xpi "pokecatch-turbo-firefox-$VERSION.xpi" --clobber
+          jq -n --arg v "$VERSION" --arg u "https://github.com/$GITHUB_REPOSITORY/releases/download/firefox/pokecatch-turbo-firefox-$VERSION.xpi" \
+            --arg h "sha256:$(sha256sum pokecatch-turbo-firefox.xpi | cut -d' ' -f1)" \
+            '{addons:{"pokecatch-turbo@nightslayersq.github.io":{updates:[{version:$v,update_link:$u,update_hash:$h}]}}}' > firefox/updates.json
+          echo "$INFO" > firefox/signed.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add firefox/updates.json firefox/signed.json
+          git commit -m "Firefox 拓展 $VERSION 已签名"
+          git pull --rebase origin main
+          git push origin HEAD:main
