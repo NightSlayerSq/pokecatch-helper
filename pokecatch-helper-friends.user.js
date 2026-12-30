@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.1.5
+// @version      3.1.6
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -258,6 +258,27 @@ if(!PKC_GUARD.ctl.getSnapshot().bundleProbed)PKC_GUARD.ctl.refresh()
 },ms)
 }catch{}
 }
+// Firefox 油猴在独立的 JS 环境中执行时，页面不能直接调用脚本里的函数。
+// 例如把包装后的 fetch 塞到 unsafeWindow 上，游戏刚启动就会在 fetch.bind 处报错。
+// DOM、定时器和构造函数用油猴自己的窗口。游戏稍后才加载的字段仍从页面读取。
+function pkcRuntimeWindow(page,local){
+if(page===local||typeof exportFunction!=="function")return page
+const gameKeys=new Set(["BUILD","CDN","LANG_FILES","I18N","I18N_DATA","SPRITE_BOUNDS","Game","PokeCatch","UI","Cloud","FriendLend","FriendGifts","CandyRun"])
+// 给脚本自己的标记和方法单独留一份空间，写入不传给页面。
+const state=Object.create(null)
+return new Proxy(state,{get(target,key){
+if(key in target)return target[key]
+if(gameKeys.has(key))return page[key]
+const value=local[key]
+if(typeof value==="function"&&typeof key==="string"&&/^[a-z]/.test(key)){
+return target[key]=value.bind(local)
+}
+return value
+}})
+}
+const pageWindowRef=typeof unsafeWindow!=="undefined"?unsafeWindow:window
+const runtimeWindow=pkcRuntimeWindow(pageWindowRef,window)
+const pkcSandboxed=runtimeWindow!==pageWindowRef
 const PKC_HELPER_SHARED=(()=>{const SAVE_KEY="gachamon-save-v1"
 const ICON_REV=PKC_OFFICIAL_GAME_DATA.OFFICIAL_ICON_REV
 const UI_FONT_FAMILY='"Microsoft YaHei", "微软雅黑", system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif'
@@ -379,13 +400,13 @@ targetWindow.scrollTo?.(0,originalScrollY)
 targetWindow.dispatchEvent(new Event("scroll"))
 return null
 }
-function readRawSaveString(targetWindow){try{const resolvedWindow=targetWindow||(typeof unsafeWindow!=="undefined"?unsafeWindow:typeof window!=="undefined"?window:globalThis)
+function readRawSaveString(targetWindow){try{const resolvedWindow=targetWindow||runtimeWindow
 return resolvedWindow.localStorage.getItem(SAVE_KEY)
 }catch{return null
 }
 }
 function resolveI18nWindow(winRef){if(winRef)return winRef
-return typeof unsafeWindow!=="undefined"?unsafeWindow:typeof window!=="undefined"?window:globalThis
+return runtimeWindow
 }
 function getZhHansData(winRef=null){return resolveI18nWindow(winRef)?.I18N_DATA?.["zh-Hans"]||null
 }
@@ -714,7 +735,8 @@ try{Object.defineProperty(targetWin,FRIEND_BRIDGE_SYMBOL,{value:state,configurab
 }
 if(typeof onUpdate==="function"){state.listeners.add(onUpdate)
 }
-if(!state.fetchHooked&&typeof targetWin.fetch==="function"){const origFetch=targetWin.fetch
+// 沙盒里直接读取游戏已保存的好友名单，避免拦截页面请求。
+if(!pkcSandboxed&&!state.fetchHooked&&typeof targetWin.fetch==="function"){const origFetch=targetWin.fetch
 const wrappedFetch=function(...args){const req=args[0]
 const url=typeof req==="string"?req:typeof req?.url==="string"?req.url:""
 const match=url?FRIEND_RPC_RE.exec(url):null
@@ -1007,7 +1029,7 @@ return{FURFROU_TRIMS_RAW,VIVILLON_ZONE_TO_TZ,VIVILLON_PATTERNS_META,UNOWN_FORMS_
 }
 })()
 const PKC_CORE_DATA_AND_SNAPSHOT=(()=>{const{isMegaChapterActiveAt,noteMegaRoamBuff,SAVE_KEY,ICON_REV,DATA_IMG_RE,PUSH_MEGA_PITY,MEGA_PITY_CONFIG,REGION_END_LEAGUE,ROAM_WEATHER,WX_ZH,MEGA_BASE_MAP,REGULAR_MEGA_GEMS,TASTE_ORDER,TASTE_STAT_META,STATUS_MOVE_SLUGS,STATUS_MOVE_ROW_SEL,isPlainObject,casinoFixedRoll,escHtml,pad2,fmtInt,tasteEffPct,fmtTastePct,lookupZhPokemonName,lookupZhMoveName,lookupZhItemName,unpackSaveWireV2,parseSaveJson,wxHash,isNightAt,rollSiteWeather:sharedRollSiteWeather,resolveWildDry,wildGemChance,resolveSpotDry,spotGemChance,resolveTrialDry,trialGemChance,getObservedAcceptedFriendsCount,resolveObservedFriendMon}=PKC_HELPER_SHARED
-const win=typeof unsafeWindow!=="undefined"?unsafeWindow:typeof window!=="undefined"?window:globalThis
+const win=runtimeWindow
 const{VALID_DEX_RANGES,expandIntRanges,WATER_DEX_IDS,ROCK_GROUND_DEX_IDS,DEX_CAP_BASE,DEX_CAP_EXTRA,CHAPTER_WX,MEGA_TRIAL_DEFS,TOWN_TRADES_BY_NAME}=PKC_OFFICIAL_GAME_DATA
 const{FURFROU_TRIMS_RAW,VIVILLON_ZONE_TO_TZ,VIVILLON_PATTERNS_META,UNOWN_FORMS_META,ROTOM_FORMS_META,BURMY_FORMS_META,FLABEBE_FORMS_META,DEERLING_FORMS_META,OTHER_FORMS_META,GENDER_FORMS_META,LEGEND_RIDDLES_META,SHOP_EVO_META}=PKC_CURATED_GUIDES_META
 const MEGA_FORM_ID_LIST=Object.keys(MEGA_BASE_MAP).map(Number)
@@ -19896,7 +19918,7 @@ const ugTopSaves=new WeakMap()
 const readSave=()=>{
 const save=readRawSave()
 const top=Math.trunc(Number(save?.under?.top)||0)
-if(!save||!(top>(Number(save.under.best)||0)))return save
+if(!save||!(top>(Number(save.under?.best)||0)))return save
 let fixed=ugTopSaves.get(save)
 if(!fixed){
 fixed={...save,under:{...save.under,best:top}}
@@ -22721,12 +22743,11 @@ tag.className="pkc-tr-badge"
 first.after(tag)
 }
 const info=bridge.turboInfo?.()||{}
-const text=info.state==="on"?`多线程 ×${info.threads}`:info.state==="old"?"拓展需要更新":""
-if(tag.textContent!==text||!text){
-tag.style.display=text?"":"none"
+const text=info.state==="on"?`多线程 ×${info.threads}`:info.state==="old"?"单线程 · 拓展需要更新":"单线程"
+if(tag.textContent!==text){
 tag.textContent=text
-tag.title=info.state==="on"?"正在用加速拓展计算":info.state==="old"?info.bundled?"拓展和脚本版本对不上，先在页面里计算。Firefox 会自动更新拓展，也可以到附加组件页面手动检查更新。":"拓展版本太旧，先在页面里计算。请下载新的拓展覆盖原文件夹，再到扩展程序页面点刷新。":""
-tag.style.opacity=info.state==="on"?"1":"0.6"
+tag.title=info.state==="on"?"正在用加速拓展计算":info.state==="old"?info.bundled?"拓展和脚本版本对不上，先在页面里计算。Firefox 会自动更新拓展，也可以到附加组件页面手动检查更新。":"拓展版本太旧，先在页面里计算。请下载新的拓展覆盖原文件夹，再到扩展程序页面点刷新。":"当前在页面里计算。电脑上可选装加速拓展，连接后会自动切换为多线程。"
+tag.style.opacity=info.state==="on"?"1":"0.85"
 }
 }
 bridge.onTurbo?.(()=>{
@@ -23071,7 +23092,7 @@ if(!screenElement||!screenElement.classList.contains("active")){
 autoRunLeft("screen")
 return
 }
-ensureScreenPanel()
+syncTurboBadge(ensureScreenPanel())
 const saveState=readSave()
 if(!saveState)return
 const chapterKey=saveState.adv?.league?.reg?`lg:${saveState.adv.league.reg}`:`ch:${saveState.adv?.chapter??0}`
@@ -24205,9 +24226,7 @@ const TASTE_FILL_OPTIONS=[{value:"partial",label:"未喂满加成",pillLabel:"�
 const MEGA_STATE_OPTIONS=[{value:"applied",label:"已应用MEGA石",pillLabel:"已应用MEGA石",title:"仅显示已应用超级石的超级进化/原始回归形态宝可梦"},{value:"eligible",label:"可应用MEGA石",pillLabel:"可应用MEGA石",title:"仅显示可直接应用常规超级石的最终进化基础形态宝可梦（不含进化前形态）"}]
 const POKEBLOCK_FILTER_STYLES=`.pkc-taste-tags,.pkc-taste-tag,#pkc-taste-float,#pkc-taste-float *,[data-pkc-ext-filter="1"],[data-pkc-ext-filter="1"] *,[data-pkc-ext-pill="1"],[data-pkc-ext-pill="1"] *{font-family:${UI_FONT_FAMILY}}#pkc-taste-float{position:fixed;z-index:975;width:min(256px,calc(100vw - 16px));max-height:calc(100dvh - 20px);overflow-y:auto;overscroll-behavior:contain;border-radius:14px;background:var(--panel,#1b2234);border:2px solid var(--line,rgba(148,163,196,.28));box-shadow:0 16px 42px rgba(0,0,0,.48);color:var(--text,#e8edf7);padding:10px 12px;font-size:12px;line-height:1.4}#pkc-taste-float .pkc-tf-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-bottom:6px;border-bottom:1px solid var(--line,rgba(148,163,196,.2));cursor:grab;user-select:none;touch-action:none}#pkc-taste-float .pkc-tf-head:active{cursor:grabbing}#pkc-taste-float .pkc-tf-head b{font-size:13px;font-weight:800;color:var(--text,#e8edf7);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pkc-taste-float .pkc-tf-head-r{display:inline-flex;align-items:center;gap:5px;flex:none}#pkc-taste-float .pkc-tf-fold{appearance:none;border:1px solid var(--line,rgba(148,163,196,.34));background:var(--panel-2,rgba(255,255,255,.07));color:var(--text,#e8edf7);border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;line-height:1.35;cursor:pointer;white-space:nowrap}#pkc-taste-float .pkc-tf-mini{padding-top:6px;display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700}#pkc-taste-float .pkc-tf-mini[hidden],#pkc-taste-float .pkc-tf-body[hidden]{display:none !important}#pkc-taste-float.is-collapsed .pkc-tf-head{padding-bottom:5px}#pkc-taste-float.is-collapsed:not(:has(.pkc-tf-mini)) .pkc-tf-head{padding-bottom:0;border-bottom-color:transparent}#pkc-taste-float .pkc-tf-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;color:var(--gold-text,#f6c453);background:color-mix(in srgb,var(--gold-text,#f6c453) 14%,transparent);border:1px solid color-mix(in srgb,var(--gold-text,#f6c453) 40%,transparent);white-space:nowrap}:root[data-theme="light"] #pkc-taste-float .pkc-tf-pill{color:var(--gold-text,#9a6b00);background:rgba(245,184,0,.14);border-color:rgba(154,107,0,.42)}#pkc-taste-float .pkc-tf-sub{font-size:11px;color:var(--muted,#9aa4b8);padding:5px 0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#pkc-taste-float .pkc-tf-list{display:flex;flex-direction:column;gap:4px}#pkc-taste-float .pkc-tf-row{display:grid;grid-template-columns:28px 1fr 1fr;align-items:center;gap:6px;padding:4px 7px;border-radius:7px;background:var(--well,rgba(0,0,0,.2));border:1px solid color-mix(in srgb,var(--line,rgba(148,163,196,.18)) 65%,transparent);font-size:11.5px;font-variant-numeric:tabular-nums}#pkc-taste-float .pkc-tf-row.is-next{border-color:color-mix(in srgb,var(--gold,#f6c453) 55%,transparent);background:color-mix(in srgb,var(--gold,#f6c453) 10%,var(--well,rgba(0,0,0,.2)))}#pkc-taste-float .pkc-tf-idx{color:var(--muted,#9aa4b8);font-weight:700;font-size:11px}#pkc-taste-float .pkc-tf-dn,#pkc-taste-float .pkc-tf-up{display:inline-flex;align-items:center;gap:5px;font-weight:700;white-space:nowrap}#pkc-taste-float .pkc-tf-dn{color:#fca5a5}#pkc-taste-float .pkc-tf-up{color:#86efac}:root[data-theme="light"] #pkc-taste-float .pkc-tf-dn{color:#b91c1c}:root[data-theme="light"] #pkc-taste-float .pkc-tf-up{color:#15803d}#pkc-taste-float .pkc-tf-dot,.pkc-taste-dot,.pkc-pill-dot{width:7px;height:7px;border-radius:50%;flex:none;box-shadow:0 0 0 1px rgba(0,0,0,.35)}#pkc-taste-float .pkc-tf-empty{font-size:11.5px;color:var(--muted,#9aa4b8);padding:8px 2px;line-height:1.5}.pkc-taste-tags{position:absolute;top:2px;left:50%;transform:translateX(-50%);z-index:2;display:flex;flex-direction:column;align-items:center;gap:1.5px;max-width:calc(100% - 4px);pointer-events:none;user-select:none}.slot.filled>.pkc-taste-tags{position:absolute;top:4px;z-index:2;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:2.5px;max-width:calc(100% - 12px)}.pkc-taste-tag{display:inline-flex;align-items:center;justify-content:center;text-align:center;font-size:8.5px;font-weight:800;line-height:1;padding:1.5px 3.5px;border-radius:4px;background:rgba(9,13,24,.92);pointer-events:none;user-select:none;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.65)}.pc-cell .pkc-taste-tag{font-size:7.5px;padding:1px 3px}.pkc-taste-tag.is-up{color:#4ade80;border:1px solid rgba(74,222,128,.72)}.pkc-taste-tag.is-up.is-partial{color:#fbbf24;border:1px dashed rgba(251,191,36,.92);background:rgba(34,24,6,.92);pointer-events:auto;cursor:inherit}.pkc-taste-tag.is-dn{color:#f87171;border:1px solid rgba(248,113,113,.72)}:root[data-theme="light"] .pkc-taste-tag{background:rgba(17,24,39,.9)}:root[data-theme="light"] .pkc-taste-tag.is-up.is-partial{color:#b45309;border:1px dashed #d97706;background:rgba(255,251,235,.96);box-shadow:0 1px 2px rgba(15,23,42,.25)}.pkc-taste-chip{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 5px;border-radius:6px;background:var(--panel-2,rgba(255,255,255,.07));font-size:var(--fs-micro,11px);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pkc-taste-chip.is-dn{color:#fca5a5}.pkc-taste-chip.is-up{color:#86efac}:root[data-theme="light"] .pkc-taste-chip{background:var(--panel-2,#eef1f6)}:root[data-theme="light"] .pkc-taste-chip.is-dn{color:#b91c1c}:root[data-theme="light"] .pkc-taste-chip.is-up{color:#15803d}@media (max-width: 640px){#pkc-taste-float{max-height:min(44dvh,calc(100dvh - 104px - env(safe-area-inset-bottom,0px)));padding:8px 10px}.sf-pan.sf-fp{max-height:min(62dvh,calc(100dvh - 160px))}.pkc-taste-tag{font-size:7.5px;padding:1px 2.5px}.pc-cell>.pkc-taste-tags{top:auto;bottom:15px;flex-direction:row;flex-wrap:nowrap;gap:1px;max-width:calc(100% - 2px)}.pc-cell .pkc-taste-tag{font-size:7px;padding:0.5px 2px}.evt-pick .mini .slot.filled>.pkc-taste-tags{top:auto;bottom:14px;flex-wrap:nowrap;gap:1px;max-width:calc(100% - 2px);overflow:hidden}.evt-pick .mini .slot.filled .pkc-taste-tag{font-size:6.5px;padding:0.5px 1.5px}}@media (max-width: 520px){.sf-fp [data-pkc-ext-filter="1"].sf-grid.w{grid-template-columns:repeat(3,minmax(0,1fr))}}`
 function resolveWindow(candidateWindow){if(candidateWindow&&typeof candidateWindow==="object")return candidateWindow
-if(typeof unsafeWindow!=="undefined")return unsafeWindow
-if(typeof window!=="undefined")return window
-return globalThis
+return runtimeWindow
 }
 function resolveDocument(targetWindow){if(targetWindow?.document)return targetWindow.document
 if(typeof document!=="undefined")return document
@@ -25481,7 +25500,7 @@ return{computeTasteEffectRaw,computeTasteEffectPercent,formatTastePercent,tasteE
 }
 })()
 const PKC_ADVENTURE_OVERLAYS_MODULE=(()=>{const{SAVE_KEY,UI_FONT_FAMILY,SAFE_CSS_VAL_RE,SHARED_TAG_STYLES,REGION_END_LEAGUE,STATUS_MOVE_ROW_SEL,escHtml,fmtInt}=PKC_HELPER_SHARED
-const win=typeof unsafeWindow!=="undefined"?unsafeWindow:typeof window!=="undefined"?window:globalThis
+const win=runtimeWindow
 const esc=escHtml
 const{CHAPTER_POOL_DATA,DEX_TIER_MAP,EVO_ITEM_ZH_BY_ID,KEY_ITEM_ZH_BY_ID,MEGA_CALM_MAP,MEGA_CHAPTER_BY_CH,MEGA_CHAPTER_WHEN,MEGA_GEM_ZH_BY_KEY,MEGA_SPOT_GAP,PHENOM_META,REGION_FIRST_CH,RIDDLE_DOORS,SLOT_MS,TIER_DATA,TOWN_TRADES_BY_NAME,VALID_ROAMER_IDS,WX_META,buildRoamMap,fmtBjtHm,isMegaChapterActiveAt,itemNameZh,phaseInfoAt,iterLivingMons,monArtUrls,monName,parseSaveJson,rafThrottle,readMegaStoneState,renderTypeTagHtml,renderWxEffectsHtml,resolveActiveTeamMons,resolveAssetUrl,rollSiteWeather}=PKC_CORE_DATA_AND_SNAPSHOT
 const GOLD_GLOW_DARK_DECL=`border-color: #fff200; box-shadow: inset 0 0 9px rgba(255, 242, 0, .38), 0 0 0 1px rgba(255, 248, 120, .72), 0 0 12px 2.5px rgba(255, 230, 0, .92);`
@@ -27375,7 +27394,7 @@ return{MINIMAP_STYLES,PAGE_OVERLAY_STYLES,ensurePageOverlayStyles,LEAGUE_CHAPTER
 }
 })()
 const PKC_CASINO_STRATEGY_MODULE=(()=>{const{UI_FONT_FAMILY,isPlainObject,casinoFixedRoll,escHtml,fmtInt}=PKC_HELPER_SHARED
-const globalScope=typeof unsafeWindow!=="undefined"?unsafeWindow:typeof window!=="undefined"?window:globalThis
+const globalScope=runtimeWindow
 const{SLOT_STRIPS,SLOT_LINE_DEFINITIONS,SLOT_PAYOUTS,SLOT_MULTS,PACHINKO_QTYS,PACHINKO_GOALS,PACHINKO_MYSTERY_POOL,PUSH_SKY_EVERY,PUSH_MEGA_PITY,PUSH_MEGA_STONE,PUSH_SKY_KINDS,PUSH_GEM_TIERS,PUSH_GEM_TYPES,PUSH_EVO_ITEMS,BASE_STONES}=PKC_OFFICIAL_GAME_DATA.CASINO_OFFICIAL_DATA
 const SLOT_REEL_LENGTH=SLOT_STRIPS[0].length
 const SLOT_LINES=SLOT_LINE_DEFINITIONS.map(lineDef=>lineDef.rows)
@@ -29052,6 +29071,8 @@ if(!force&&isValidLiveSave(coordinator.ref)){return coordinator.ref
 }
 if(!force&&nowMs - coordinator.lastAttemptMs<2000){return isValidLiveSave(coordinator.ref)?coordinator.ref:null
 }
+// 沙盒里的 JSON.stringify 捕获不到页面对象，直接让调用方读取本地存档。
+if(pkcSandboxed)return null
 if(!win?.JSON||typeof win.JSON.stringify!=="function"||typeof win.dispatchEvent!=="function"||typeof win.Event!=="function"){return null
 }
 coordinator.lastAttemptMs=nowMs
@@ -33030,7 +33051,7 @@ return null
 const CORE_EXPORTS={SAVE_KEY,CLOUD_USER_KEY,CLOUD_WIPED_KEY,BAN_KEY,META_STORE_KEY,DATA_KEY_PREFIX,BACKUP_INTERVAL_MS,POLL_INTERVAL_MS,INITIAL_DELAY_MS,ERROR_RETRY_COOLDOWN_MS,fnv1aHex8,computeContentHash,sanitizeTrainerName,extractAccountIdentity,buildFixedSlotKey,countObtainedMegaStones,extractProgressMetrics,isAccountWipedOrBanned,evaluateBackupDecision,parseSlotFallbackMeta,formatBackupTime,listCopyCandidates,selectBestSaveJsonForCopy}
 if(typeof globalThis!=="undefined"&&globalThis.__POKECATCH_SAVE_BACKUP_TEST__){globalThis.__POKECATCH_SAVE_BACKUP_CORE__=CORE_EXPORTS
 }
-function initSaveBackupModule(bridge={}){const targetWindow=bridge?.win||(typeof unsafeWindow!=="undefined"?unsafeWindow:window)
+function initSaveBackupModule(bridge={}){const targetWindow=bridge?.win||runtimeWindow
 const parseSave=
 typeof bridge?.parseSaveJson==="function"
 ?bridge.parseSaveJson
@@ -33137,7 +33158,6 @@ if(handleStorageChange)targetWindow?.removeEventListener?.("storage",handleStora
 }
 return{SAVE_BACKUP_CORE:CORE_EXPORTS,initSaveBackupModule}
 })()
-const runtimeWindow=typeof unsafeWindow!=="undefined"?unsafeWindow:window
 const LOADED_GUARD_KEY=Symbol.for("pokecatch.helper.loaded")
 if(runtimeWindow[LOADED_GUARD_KEY])return
 try{Object.defineProperty(runtimeWindow,LOADED_GUARD_KEY,{value:true})
@@ -33457,7 +33477,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.5 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.6 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>
