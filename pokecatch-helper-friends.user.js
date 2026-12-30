@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.1.6
+// @version      3.1.7
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -12025,8 +12025,8 @@ const origSlots=[]
 const useSegments=!trackMonStats&&(!fullOutput||(officialDuration&&skipReplay))
 if(useSegments){
 const monSigs=team.map(ugMonSig)
-const storeHead=`${seed}|${isNight?1:0}|${allyShinyBonus}|${wildPool.join()}|${guardPool.join()}|`
-const store=ugSegStore(storeHead + monSigs.join("|") + (canGainUgXp?`|xp${regionXpMult}:${allyLevelCap}:${team.map(m=>m.xp||0).join()}`:""))
+const storeHead=`${seed}|${maxFloor}|${isNight?1:0}|${allyShinyBonus}|${wildPool.join()}|${guardPool.join()}|`
+const store=ugSegStore(storeHead + monSigs.join("|") + (canGainUgXp?`|xp${regionXpMult}:${allyLevelCap}:${team.map(m=>m.isLent?"lent":m.xp||0).join()}`:""))
 const capLvOf=i=>(team[i].isLent?team[i].level:Math.max(team[i].level,allyLevelCap))
 const cappedStore=canGainUgXp?ugSegStore(storeHead + team.map((m,i)=>ugMonSig({...m,level:capLvOf(i)})).join("|")):store
 const segLevelIds=team.map(()=>new Map())
@@ -12365,6 +12365,9 @@ sumMs +=(endSteps + 1)*officialStepMs
 }else{sumMs +=runMs
 }
 }
+// 中间批次只累计原始数据，最后一次统一计算分位数、掉落和代表场回放。
+const rawAcc=returnRawAcc?{clearedFloors,sumMs,expMoney,expShards,expRc,expEvoSinnoh,expEvoCross,expGeode,expFossil,expPlate,...(mDmg?{mDmg}:{}),...(mTaken?{mTaken}:{}),...(mKo?{mKo}:{}),totalFights}:null
+if(params.accumulateOnly)return{_rawAcc:rawAcc}
 const sortedFl=Array.from(clearedFloors).sort((a,b)=>a - b)
 let sumFl=0
 for(let r=0;r<totalRuns;r++)sumFl +=clearedFloors[r]
@@ -12374,7 +12377,7 @@ const p15Fl=quantileType7Round(sortedFl,0.15)
 const p20Fl=quantileType7Round(sortedFl,0.2)
 const p50Fl=quantileType7Round(sortedFl,0.5)
 const p90Fl=quantileType7Round(sortedFl,0.9)
-if(!fullOutput){return{avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,...(returnRawAcc?{_rawAcc:{clearedFloors,sumMs,expMoney,expShards,expRc,expEvoSinnoh,expEvoCross,expGeode,expFossil,expPlate,totalFights}}:{})
+if(!fullOutput){return{avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,...(returnRawAcc?{_rawAcc:rawAcc}:{})
 }
 }
 let repR=0
@@ -12463,14 +12466,10 @@ const pms=trackMonStats
 }))
 :[]
 return{mode:"simulate_underground",start_floor:startFloor,start_bonus:startBonus,loot_mult:effLootMult,runs:totalRuns,avg_floor:avgFl,p10_floor:p10Fl,p15_floor:p15Fl,p20_floor:p20Fl,p50_floor:p50Fl,p90_floor:p90Fl,avg_duration_min:sumMs / druns / 60000.0,milestones,expected_loot:{money:expMoney / druns,shards:expShards / druns,rare_candy:expRc / druns,evo_sinnoh:expEvoSinnoh / druns,evo_cross:expEvoCross / druns,geode_common:expGeode[0] / druns,geode_uncommon:expGeode[1] / druns,geode_rare:expGeode[2] / druns,geode_legend:expGeode[3] / druns,geode_mega:expGeode[4] / druns,fossil:expFossil / druns,plate:expPlate / druns
-},per_mon_stats:pms,timeline,wipe_replay:wipeTrace,...(returnRawAcc
-?{_rawAcc:{clearedFloors,sumMs,expMoney,expShards,expRc,expEvoSinnoh,expEvoCross,expGeode,expFossil,expPlate,...(mDmg?{mDmg}:{}),...(mTaken?{mTaken}:{}),...(mKo?{mKo}:{}),totalFights
+},per_mon_stats:pms,timeline,wipe_replay:wipeTrace,...(returnRawAcc?{_rawAcc:rawAcc}:{})}
 }
-}
-:{})
-}
-}
-function simulateUndergroundFromRequest(gd,req){const cfg=gd.cfg
+function simulateUndergroundFromRequest(gd,req,opts=null){const cfg=gd.cfg
+const simulate=opts?.cooperative?ugSpecsCo:simulateUndergroundSpecs
 const team=[]
 if(Array.isArray(req.team)){if(req.team.length>MAX_BATTLE_MONS){throw new Error("Team size exceeds maximum battle limit (16)")
 }
@@ -12483,7 +12482,7 @@ if(team.length>3)team.length=3
 const{themeTids}=parseUgThemeTypes(req.theme_types)
 const startFloor=req.start_floor!=null?Math.trunc(Number(req.start_floor)):1
 const maxFloor=Math.min(cfg.ugFloors,Math.max(startFloor,req.max_floor!=null?Math.trunc(Number(req.max_floor)):cfg.ugFloors))
-return simulateUndergroundSpecs(gd,team,{easyBelow:req.easy_below,easyRuns:req.easy_runs,themeTids,startFloor,maxFloor,maxDex:req.max_dex!=null?Math.trunc(Number(req.max_dex)):721,isNight:Boolean(req.is_night),arceusOut:req.arceus_unlocked!=null?Boolean(req.arceus_unlocked):true,allyShinyBonus:req.ally_shiny_bonus!=null?Number(req.ally_shiny_bonus): -1.0,runs:Math.max(1,Math.trunc(Number(req.runs??200))),runOffset:Math.max(0,Math.trunc(Number(req.run_offset??0))),seed:Math.trunc(Number(req.seed??42)),officialDuration:Boolean(req.official_duration),skipReplay:Boolean(req.skip_replay),returnRawAcc:Boolean(req.return_raw_acc),prevRawAcc:req.prev_raw_acc||null,trackMonStats:req.track_mon_stats!=null?Boolean(req.track_mon_stats):undefined,regionXpMult:req.region_xp_mult!=null?Number(req.region_xp_mult):undefined,allyLevelCap:req.ally_level_cap!=null?Math.trunc(Number(req.ally_level_cap)):undefined,wildPool:req.wild_pool||undefined,guardPool:req.guard_pool||undefined,ugEnemyCache:req.ug_enemy_cache instanceof Map?req.ug_enemy_cache:undefined
+return simulate(gd,team,{easyBelow:req.easy_below,easyRuns:req.easy_runs,themeTids,startFloor,maxFloor,maxDex:req.max_dex!=null?Math.trunc(Number(req.max_dex)):721,isNight:Boolean(req.is_night),arceusOut:req.arceus_unlocked!=null?Boolean(req.arceus_unlocked):true,allyShinyBonus:req.ally_shiny_bonus!=null?Number(req.ally_shiny_bonus): -1.0,runs:Math.max(1,Math.trunc(Number(req.runs??200))),runOffset:Math.max(0,Math.trunc(Number(req.run_offset??0))),seed:Math.trunc(Number(req.seed??42)),officialDuration:Boolean(req.official_duration),skipReplay:Boolean(req.skip_replay),returnRawAcc:Boolean(req.return_raw_acc),prevRawAcc:req.prev_raw_acc||null,trackMonStats:req.track_mon_stats!=null?Boolean(req.track_mon_stats):undefined,regionXpMult:req.region_xp_mult!=null?Number(req.region_xp_mult):undefined,allyLevelCap:req.ally_level_cap!=null?Math.trunc(Number(req.ally_level_cap)):undefined,wildPool:req.wild_pool||undefined,guardPool:req.guard_pool||undefined,ugEnemyCache:req.ug_enemy_cache instanceof Map?req.ug_enemy_cache:undefined
 },true
 )
 }
@@ -13564,30 +13563,25 @@ if(kind==="ugSpecs")return simulateUndergroundSpecs(gd,d.team,{...d.params,runs:
 return simulateUndergroundFromRequest(gd,{...d.req,runs:p[1] - p[0],run_offset:Math.trunc(Number(d.req.run_offset)||0) + p[0],return_raw_acc:true})._rawAcc
 }
 async function ugSpecsCo(gd,team,params,fullOutput=true){
-const runs=Math.trunc(Number(params?.runs)||0)
+const runs=Math.max(1,Math.trunc(Number(params?.runs??200)))
 if(coop.split&&fullOutput===false&&runs>=3){
 const off=Math.trunc(Number(params.runOffset)||0)
 const parts=await coop.split("ugSpecs",{team,params:{...params,prevRawAcc:null}},0,runs - 1,p=>simulateUndergroundSpecs(gd,team,{...params,runs:p[1] - p[0],runOffset:off + p[0],returnRawAcc:true,prevRawAcc:null},false)._rawAcc)
 if(parts)return simulateUndergroundSpecs(gd,team,{...params,runs:1,runOffset:off + runs - 1,returnRawAcc:params.returnRawAcc,prevRawAcc:mergeUgAcc([params.prevRawAcc,...parts])},false)
 }
 if(!coop.pause)return simulateUndergroundSpecs(gd,team,params,fullOutput)
-if(fullOutput!==false||runs<=4){
-await coopPause()
-return simulateUndergroundSpecs(gd,team,params,fullOutput)
-}
+// 页面线程分批跑完所有样本，包括最后复核和禁招对比。每批复用敌方数据。
 const offset=Math.trunc(Number(params.runOffset)||0)
+const ugEnemyCache=params.ugEnemyCache||new Map()
 let acc=params.prevRawAcc||null
-let done=0
-let out=null
-while(done<runs){
-const n=Math.min(4,runs - done)
-const last=done + n>=runs
+for(let done=0;done<runs;done+=2){
 await coopPause()
-out=simulateUndergroundSpecs(gd,team,{...params,runs:n,runOffset:offset + done,returnRawAcc:last?params.returnRawAcc:true,prevRawAcc:acc},false)
-acc=out?._rawAcc||null
-done +=n
+const n=Math.min(2,runs - done)
+const last=done + n>=runs
+const out=simulateUndergroundSpecs(gd,team,{...params,ugEnemyCache,runs:n,runOffset:offset + done,accumulateOnly:!last,returnRawAcc:!last||params.returnRawAcc,prevRawAcc:acc},fullOutput)
+if(last)return out
+acc=out._rawAcc
 }
-return out
 }
 async function recommendUndergroundFromRequestCo(gd,req,opts=null){const emitProgress=makeSideProgressEmitter(opts)
 emitProgress(15,"筛选地下探险候选池")
@@ -16649,7 +16643,7 @@ if(!diff.items.length)return buildSilentResult("already_optimal","avg_floor","�
 const reuseRecSim=Boolean(recResult?.sim&&Number(recResult.sim.runs)>0&&options.runs==null)
 const effectiveRuns=reuseRecSim?Math.trunc(Number(recResult.sim.runs)):runs
 const effectiveSeed=reuseRecSim?Math.trunc(Number(recResult.sim.seed??seed)):seed
-const baseSimReq={theme_types:recommendReq.theme_types,start_floor:recommendReq.start_floor,max_floor:recommendReq.max_floor,max_dex:recommendReq.max_dex,is_night:Boolean(recommendReq.is_night),arceus_unlocked:Boolean(recommendReq.arceus_unlocked),...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),runs:effectiveRuns,seed:effectiveSeed
+const baseSimReq={official_duration:recommendReq.official_duration,region_xp_mult:recommendReq.region_xp_mult,ally_level_cap:recommendReq.ally_level_cap,theme_types:recommendReq.theme_types,start_floor:recommendReq.start_floor,max_floor:recommendReq.max_floor,max_dex:recommendReq.max_dex,is_night:Boolean(recommendReq.is_night),arceus_unlocked:Boolean(recommendReq.arceus_unlocked),...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),runs:effectiveRuns,seed:effectiveSeed
 }
 const liveSim=simulateUndergroundFromRequest(gameData,{...baseSimReq,team:diff.liveTeamSpecs})
 const optSim=reuseRecSim?recResult.sim:simulateUndergroundFromRequest(gameData,{...baseSimReq,team:diff.optTeamSpecs})
@@ -17097,7 +17091,7 @@ const xpPart=!mon.is_lent&&mon.level<allyLevelCap&&mon.xp>0?`@${mon.xp}`:""
 return`${mon.uid}:${mon.id}:${mon.level}${xpPart}:${mon.rank}:${mon.shiny?1:0}:${Number(mon.shiny_bonus||0).toFixed(4)}:${mon.is_lent?1:0}:${tasteSig}:[${mon.ban.join("+")}]`
 })
 .join("|")
-const capPart=allyLevelCap<100?`:cap${allyLevelCap}`:""
+const capPart=`:cap${allyLevelCap}:xp${regionXpMult}:seed${seed}`
 const envSig=`dx${maxDex}:ni${isNight?1:0}:kl${kalosUnlocked?1:0}:ar${arceusUnlocked?1:0}:pl${collectionNeeds.hasUncollectedPlates?1:0}:ev${collectionNeeds.uncollectedEvoSinnohRatio.toFixed(2)},${collectionNeeds.uncollectedEvoCrossRatio.toFixed(2)}:fb${lootBonus.toFixed(2)}:ob${objective}${capPart}`
 const cacheTag=options.cacheTag?`::tag=${String(options.cacheTag)}`:""
 const cacheKey=`bay=${bay}${cacheTag}::theme=${resolvedTheme.themeKey}(${resolvedTheme.themeTypes.join(",")}) ::best=${bestFloor}::team=${teamSig}::${envSig}`.replace(/\s+/g,"")
@@ -17213,7 +17207,9 @@ const isLentA=Boolean(a.is_lent||a.lent||String(a.source_uid||a.uid||"").startsW
 const isLentB=Boolean(b.is_lent||b.lent||String(b.source_uid||b.uid||"").startsWith("f:"))
 const xpA=!isLentA&&Math.trunc(Number(a.level)||1)<100?Math.max(0,Math.trunc(Number(a.xp)||0)):0
 const xpB=!isLentB&&Math.trunc(Number(b.level)||1)<100?Math.max(0,Math.trunc(Number(b.xp)||0)):0
-if(xpA!==xpB)return false
+if(isLentA!==isLentB||xpA!==xpB)return false
+if(a.shiny&&Number(a.shiny_bonus?? -1)!==Number(b.shiny_bonus?? -1))return false
+if(JSON.stringify(a.taste||null)!==JSON.stringify(b.taste||null))return false
 if(Math.trunc(Number(a.rank)||0)!==Math.trunc(Number(b.rank)||0))return false
 if(Boolean(a.shiny)!==Boolean(b.shiny))return false
 if(normalizeLearnedBans(a)!==normalizeLearnedBans(b))return false
@@ -17421,31 +17417,14 @@ if(better){best={...baseResult,team:trialTeam,advice,value:candVal,avgFloor:cand
 return best
 }
 // 场次多的模拟拆成每段 8 场接着算（结果和一次算完相同），中间让游戏先动
-async function ugReqCo(gd,req,...rest){
+async function ugReqCo(gd,req){
 const runs=Math.trunc(Number(req?.runs)||0)
 if(coop.split&&req&&req.skip_replay&&runs>=3){
 const off=Math.trunc(Number(req.run_offset)||0)
-const parts=await coop.split("ugReq",{req:{...req,prev_raw_acc:null,ug_enemy_cache:null}},0,runs - 1,p=>simulateUndergroundFromRequest(gd,{...req,runs:p[1] - p[0],run_offset:off + p[0],return_raw_acc:true,prev_raw_acc:null},...rest)._rawAcc)
-if(parts)return simulateUndergroundFromRequest(gd,{...req,runs:1,run_offset:off + runs - 1,return_raw_acc:req.return_raw_acc,prev_raw_acc:mergeUgAcc([req.prev_raw_acc,...parts])},...rest)
+const parts=await coop.split("ugReq",{req:{...req,prev_raw_acc:null,ug_enemy_cache:null}},0,runs - 1,p=>simulateUndergroundFromRequest(gd,{...req,runs:p[1] - p[0],run_offset:off + p[0],return_raw_acc:true,prev_raw_acc:null})._rawAcc)
+if(parts)return simulateUndergroundFromRequest(gd,{...req,runs:1,run_offset:off + runs - 1,return_raw_acc:req.return_raw_acc,prev_raw_acc:mergeUgAcc([req.prev_raw_acc,...parts])})
 }
-if(!coop.pause)return simulateUndergroundFromRequest(gd,req,...rest)
-if(!req||!req.skip_replay||runs<=4){
-await coopPause()
-return simulateUndergroundFromRequest(gd,req,...rest)
-}
-const offset=Math.trunc(Number(req.run_offset)||0)
-let acc=req.prev_raw_acc||null
-let done=0
-let out=null
-while(done<runs){
-const n=Math.min(4,runs - done)
-const last=done + n>=runs
-await coopPause()
-out=simulateUndergroundFromRequest(gd,{...req,runs:n,run_offset:offset + done,return_raw_acc:last?req.return_raw_acc:true,prev_raw_acc:acc},...rest)
-acc=out?._rawAcc||null
-done +=n
-}
-return out
+return simulateUndergroundFromRequest(gd,req,{cooperative:true})
 }
 async function planUndergroundExpeditionsCo(gameData,ugPlanReq,opts=null){const emitProgress=(pct,label)=>{if(typeof opts?.onProgress==="function")opts.onProgress({pct,label})
 }
@@ -18003,7 +17982,7 @@ if(!diff.items.length)return buildSilentResult("already_optimal","avg_floor","�
 const reuseRecSim=Boolean(recResult?.sim&&Number(recResult.sim.runs)>0&&options.runs==null)
 const effectiveRuns=reuseRecSim?Math.trunc(Number(recResult.sim.runs)):runs
 const effectiveSeed=reuseRecSim?Math.trunc(Number(recResult.sim.seed??seed)):seed
-const baseSimReq={theme_types:recommendReq.theme_types,start_floor:recommendReq.start_floor,max_floor:recommendReq.max_floor,max_dex:recommendReq.max_dex,is_night:Boolean(recommendReq.is_night),arceus_unlocked:Boolean(recommendReq.arceus_unlocked),...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),runs:effectiveRuns,seed:effectiveSeed
+const baseSimReq={official_duration:recommendReq.official_duration,region_xp_mult:recommendReq.region_xp_mult,ally_level_cap:recommendReq.ally_level_cap,theme_types:recommendReq.theme_types,start_floor:recommendReq.start_floor,max_floor:recommendReq.max_floor,max_dex:recommendReq.max_dex,is_night:Boolean(recommendReq.is_night),arceus_unlocked:Boolean(recommendReq.arceus_unlocked),...(recommendReq.ally_shiny_bonus!=null?{ally_shiny_bonus:recommendReq.ally_shiny_bonus}:{}),runs:effectiveRuns,seed:effectiveSeed
 }
 const liveSim=(await ugReqCo(gameData,{...baseSimReq,team:diff.liveTeamSpecs}))
 const optSim=reuseRecSim?recResult.sim:(await ugReqCo(gameData,{...baseSimReq,team:diff.optTeamSpecs}))
@@ -18893,8 +18872,8 @@ let cachedPokemonNamesZh=null
 let appliedNamesRef=null
 let nextRequestId=1
 let cachedMainGameData=null
-const TURBO_ENGINE_ID="efdd7c85fe4f4"
-const TURBO_CODE_ID="c47c35e9d6077"
+const TURBO_ENGINE_ID="eadf121c56ea0"
+const TURBO_CODE_ID="cadf121c56ea0"
 const pendingRequests=new Map()
 function readPokemonNamesZh(){if(cachedPokemonNamesZh)return cachedPokemonNamesZh
 const rawMap=targetWindow?.I18N_DATA?.["zh-Hans"]?.pokemon
@@ -19071,7 +19050,6 @@ namesSent=false
 // 游戏不允许脚本开后台线程（2026-12 起），一开始就在页面里分段算，不再尝试
 let threadsBlocked=true
 const localJobs=new Set()
-let lastPauseAt=0
 const documentRef0=targetWindow?.document||null
 let localTurn=Promise.resolve()
 function yieldToPage(){
@@ -19089,17 +19067,18 @@ ch.port2.postMessage(0)
 // 只用游戏每一帧剩下的空闲时间来算：游戏忙时少算一点，空闲时多算一点
 let sliceEnd=0
 // 玩家正在点击或滚动时，后台计算先停一下
-let lastInputAt=0
+let lastInputAt= -Infinity
 for(const type of["pointerdown","keydown","wheel","touchstart"])targetWindow.addEventListener?.(type,()=>{
 lastInputAt=performance.now()
 },{passive:true,capture:true})
-function waitForIdle(){
+function waitForIdle(job){
 return new Promise(resolve=>{
+if(job.cancelled||!isBackgroundJob(job))return resolve()
 if(performance.now() - lastInputAt<1200){
 targetWindow.setTimeout(()=>{
 sliceEnd=0
-waitForIdle().then(resolve)
-},400)
+waitForIdle(job).then(resolve)
+},100)
 return
 }
 if(documentRef0?.hidden){
@@ -19112,7 +19091,7 @@ return
 const ric=targetWindow.requestIdleCallback
 if(typeof ric==="function"){
 ric.call(targetWindow,deadline=>{
-sliceEnd=performance.now() + (deadline.didTimeout?4:Math.min(12,Math.max(3,deadline.timeRemaining() - 2)))
+sliceEnd=performance.now() + (deadline.didTimeout?4:Math.min(5,Math.max(2,deadline.timeRemaining() - 2)))
 resolve()
 },{timeout:120})
 return
@@ -19123,17 +19102,17 @@ resolve()
 },16)
 })
 }
-// 手动点的计算：游戏每画一帧就算一段，段长自动调到画面约 30 帧；游戏再忙也至少分到一段
-let frameSlice=22
+// 单线程手动计算每帧最多用 8 毫秒，掉帧时继续缩短。
+let frameSlice=6
 let lastFrameAt=0
-let frameAvg=33
+let frameAvg=16
 function waitForFrame(){
 return new Promise(resolve=>{
 const raf=targetWindow.requestAnimationFrame
 if(documentRef0?.hidden||typeof raf!=="function"){
 lastFrameAt=0
 yieldToPage().then(()=>{
-sliceEnd=performance.now() + 40
+sliceEnd=performance.now() + 8
 resolve()
 })
 return
@@ -19151,7 +19130,7 @@ raf.call(targetWindow,()=>{
 const now=performance.now()
 if(lastFrameAt&&now - lastFrameAt<200){
 frameAvg=frameAvg*0.8 + (now - lastFrameAt)*0.2
-frameSlice=frameAvg>35?Math.max(5,frameSlice - 2):Math.min(24,frameSlice + 0.4)
+frameSlice=frameAvg>21?Math.max(3,frameSlice - 1):Math.min(8,frameSlice + 0.4)
 }
 lastFrameAt=now
 go()
@@ -19160,13 +19139,13 @@ targetWindow.setTimeout(go,250)
 })
 }
 async function pauseIfBusy(job){
+if(job.cancelled)throw job.cancelled
 if(performance.now()<sliceEnd)return
 if(isBackgroundJob(job)){
 do{
-await waitForIdle()
+await waitForIdle(job)
 }while(documentRef0?.hidden&&isBackgroundJob(job)&&!job.cancelled)
 }else await waitForFrame()
-lastPauseAt=performance.now()
 }
 function isBackgroundJob(job){
 return Boolean(job&&BACKGROUND_KINDS.has(job.kind))
@@ -19217,9 +19196,10 @@ try{
 const req=plan?payload.ugPlanReq:payload.recommendReq
 const pool=(plan?req.candidatePool:req.candidate_pool)||[]
 const strong=pool.reduce((n,m)=>n + (m.level>=90?1:0),0)
-const dropLow=!req.growth&&strong>=60
+const underground=plan||req.mode==="recommend_underground"
+const dropLow=!underground&&!req.growth&&strong>=60
 const text=JSON.stringify([payload.action,req,Boolean(payload.globalRecommendReq),payload.lowWinThreshold??null,plan?null:payload.liveBansByUid],(k,v)=>{
-if(k==="xp")return req.growth&&v?Math.floor(v / 20000):undefined
+if(k==="xp"&&!underground)return req.growth&&v?Math.floor(v / 20000):undefined
 if(k==="seed_teams"||k==="base_hint"||k==="excluded_uids"||k==="exclusionCounts")return undefined
 if(dropLow&&(k==="candidate_pool"||k==="candidatePool"))return v.filter(m=>m.level>=70)
 if(k==="idleBays")return v.map(b=>[b.bay,b.themeKey,b.themeTypes,Boolean(b.ignored),Boolean(b.locked),b.locked?b.lockedTeam:0])
@@ -19531,6 +19511,7 @@ job.reject=reject
 targetWindow.setTimeout(async()=>{
 let turnDone=null
 try{
+if(job.cancelled)throw job.cancelled
 if(background){
 while(isBackgroundJob(job)&&foregroundBusy(job)){
 await new Promise(r=>targetWindow.setTimeout(r,500))
@@ -19551,6 +19532,8 @@ await pauseIfBusy(job)
 if(job.cancelled)throw job.cancelled
 }
 }
+await pauseIfBusy(job)
+if(job.cancelled)throw job.cancelled
 const gameData=ensureMainGameData()
 const evaluateLocal=makeLocalEvaluator(gameData,job)
 const jobPause={due:()=>performance.now()>=sliceEnd,wait:async()=>{
@@ -19628,7 +19611,11 @@ resolve({ok:true,action:"recommend",result,banAlert,globalResult,elapsedMs})
 reject(err)
 }finally{
 localJobs.delete(job)
-turnDone?.()
+if(turnDone){
+sharedMods.side_modes.coop.pause=null
+sharedMods.side_modes.coop.due=null
+turnDone()
+}
 scheduleCacheCleanup()
 if(!isBackgroundJob(job)&&!foregroundBusy(null)){
 try{
@@ -19914,17 +19901,12 @@ return true
 }
 function initTeamRecUI(initOptions={}){const{win:targetWindow,readSave:readRawSave,UI_FONT_FAMILY,esc,monName,monArtUrls,catalog,packJson,sharedMods,workerSource,createWorkerBridge,getAllowUnequipMega}=initOptions
 // 游戏把地下最高层清零重计，历史最高改存在 under.top；解锁哪些出发层按两者里大的算
-const ugTopSaves=new WeakMap()
 const readSave=()=>{
 const save=readRawSave()
 const top=Math.trunc(Number(save?.under?.top)||0)
 if(!save||!(top>(Number(save.under?.best)||0)))return save
-let fixed=ugTopSaves.get(save)
-if(!fixed){
-fixed={...save,under:{...save.under,best:top}}
-ugTopSaves.set(save,fixed)
-}
-return fixed
+// 游戏会原地更新槽位和下一趟主题，不能按存档对象永久缓存快照。
+return{...save,under:{...save.under,best:top}}
 }
 const documentRef=targetWindow.document
 const helperShared=initOptions.helperShared||(typeof PKC_HELPER_SHARED!=="undefined"?PKC_HELPER_SHARED:null)
@@ -20460,10 +20442,6 @@ return currentHour>=20||currentHour<8
 }
 return false
 }
-function isNightAtTimestamp(timestampMs){if(typeof helperShared?.isNightAt==="function")return Boolean(helperShared.isNightAt(timestampMs))
-const h=new Date(timestampMs).getHours()
-return h>=20||h<8
-}
 function seedUgStartCache(cacheKey,advice,minRuns=200){if(!cacheKey||!advice)return
 if(Number(advice.runs||0)<minRuns)return
 if(!ugStartCache.has(cacheKey)&&ugStartCache.size>=UG_START_CACHE_MAX){const oldestKey=ugStartCache.keys().next().value
@@ -20474,13 +20452,13 @@ ugStartCache.set(cacheKey,advice)
 function hasFocusedFloorsAtTargetRuns(advice,evalReq){if(!advice||!evalReq)return false
 const targetRuns=Math.max(1,Math.trunc(Number(evalReq.runs)||200))
 if(Number(advice.runs||0)<targetRuns)return false
-if(!Array.isArray(advice.evaluations))return true
+if(!Array.isArray(advice.evaluations))return false
 const recFloor=Math.max(1,Math.trunc(Number(advice.recommendedFloor)||1))
 const recEv=advice.evaluations.find(item=>item.startFloor===recFloor)
-if(recEv&&Number(recEv.runs||0)<targetRuns)return false
+if(!recEv||Number(recEv.runs||0)<targetRuns)return false
 const focusList=Array.isArray(evalReq.focusFloors)?evalReq.focusFloors:[]
 for(const ff of focusList){const ev=advice.evaluations.find(item=>item.startFloor===ff)
-if(ev&&Number(ev.runs||0)<targetRuns)return false
+if(!ev||Number(ev.runs||0)<targetRuns)return false
 }
 return true
 }
@@ -20561,34 +20539,32 @@ const m=Math.floor(totalSec / 60)
 const s=totalSec%60
 return m>0?`${m} 分 ${s} 秒`:`${s} 秒`
 }
-function formatUgIdleAdviceText(advice,curFrom,nowMs=Date.now()){const evals=Array.isArray(advice?.evaluations)?advice.evaluations:[]
-const recFloor=Math.max(1,Math.trunc(Number(advice?.recommendedFloor)||1))
-const recEv=evals.find(e=>e.startFloor===recFloor)||evals[0]||null
-if(!recEv)return advice?.summaryText||""
-const durMin=Number(recEv.durationMin??advice?.durationMin)||0
-const durText=core.formatUndergroundDurationZh(durMin)
-const retText=formatReturnClockZh(nowMs,durMin*60000)
-const curEv=evals.find(e=>e.startFloor===curFrom)||null
-const avgText=Number(recEv.avgFloor||0).toFixed(1)
-if(curFrom>0&&curFrom!==recFloor&&curEv){return`建议 ${recFloor} 层出发（当前选 ${curFrom} 层） · 推荐层期望 ${avgText} 层（当前层 ${Number(curEv.avgFloor||0).toFixed(1)} 层） · 按推荐层预计耗时${durText}（现在出发预计 ${retText} 返回）`
+function formatUgIdleAdviceText(advice,curFrom,nowMs=Date.now()){
+const evals=Array.isArray(advice?.evaluations)?advice.evaluations:[]
+const recFloor=Number(advice?.recommendedFloor)
+const selected=curFrom>0?curFrom:recFloor
+const ev=evals.find(e=>e.startFloor===selected)
+if(!ev)return curFrom>0?`所选 ${curFrom} 层暂无估算`:advice?.summaryText||""
+const start=selected===recFloor?`建议 ${recFloor} 层出发`:`建议 ${recFloor} 层出发 · 当前选 ${selected} 层`
+const duration=Number(ev.durationMin)||0
+const typical=ev.p50Floor<selected?"至少一半模拟未通过首层":`通关中位数 ${ev.p50Floor} 层`
+const range=ev.p10Floor<selected?"（有首层失败风险）":`（中间 80% 为 ${ev.p10Floor}–${ev.p90Floor} 层）`
+return`${start} · 模拟 ${ev.runs} 次，${typical}${range} · 平均耗时${core.formatUndergroundDurationZh(duration)}（约 ${formatReturnClockZh(nowMs,duration*60000)} 返回）`
 }
-return`建议 ${recFloor} 层出发 · 期望 ${avgText} 层 · 预计耗时${durText}（现在出发预计 ${retText} 返回）`
-}
-function formatUgRunAdviceText(advice,slot,nowMs=Date.now()){const actualFrom=Math.max(1,Math.trunc(Number(slot?.from)||1))
-const actualFloor=Math.max(actualFrom,Math.trunc(Number(slot?.res?.floors)||0))
-const remMs=Math.max(0,Number(slot?.end||0) - nowMs)
-const remPart=`剩余 ${formatRemainingCountdownZh(remMs)}（预计 ${formatReturnClockZh(nowMs,remMs)} 返回）`
-if(!advice){return`本次 ${actualFrom} 层出发 · 本次实际可达 ${actualFloor} 层 · ${remPart}`
-}
-const evals=Array.isArray(advice.evaluations)?advice.evaluations:[]
-const recFloor=Math.max(1,Math.trunc(Number(advice.recommendedFloor)||1))
-const theoEv=evals.find(e=>e.startFloor===actualFrom)||evals.find(e=>e.startFloor===recFloor)||evals[0]||null
-const theoRange=theoEv&&theoEv.p10Floor>0&&theoEv.p90Floor>0?` / P10–P90 ${theoEv.p10Floor}–${theoEv.p90Floor} 层`:""
-const theoText=theoEv?`，理论期望 ${Number(theoEv.avgFloor||0).toFixed(1)} 层${theoRange}`:""
-return`建议 ${recFloor} 层出发（当前 ${actualFrom} 层${theoText}） · 本次实际可达 ${actualFloor} 层 · ${remPart}`
+function formatUgRunAdviceText(slot,nowMs=Date.now()){
+const from=Math.max(1,Math.trunc(Number(slot?.from)||1))
+if(slot?.recalled!=null)return`${from} 层出发 · 已召回`
+const floor=slot?.res?.floors
+const parts=[`${from} 层出发`]
+if(Number.isInteger(floor)&&floor>=0){
+parts.push(floor<from?"首层未通过":`本次可通关至 ${floor} 层`)
+if(slot.res.lost==="guard")parts.push(`止步第 ${Math.max(from,floor + 1)} 层守卫`)
+}else parts.push("本次通关层数待同步")
+const remaining=Number(slot?.end) - nowMs
+if(Number(slot?.end)>0)parts.push(remaining>0?`剩余 ${formatRemainingCountdownZh(remaining)}（预计 ${formatReturnClockZh(nowMs,remaining)} 返回）`:"已返回")
+return parts.join(" · ")
 }
 let ugRunTickTimer=0
-const ugRunTipMeta=new Map()
 const initialUgPrefs=readSavedUgPlanPrefs(screenSearchDepth)
 let ugPlanCollapsed=folds.ug??true
 let ugPlanStrategy=initialUgPrefs.strategy
@@ -20625,9 +20601,7 @@ const slot=(Array.isArray(saveState?.under?.slots)?saveState.under.slots:[]).fin
 const tipElement=bayElement.querySelector(".pkc-ug-start-tip")
 if(!slot||!tipElement)continue
 activeCount++
-const meta=ugRunTipMeta.get(bay)
-const matchedAdvice=meta?.slotId===slot.id?meta.advice:null
-tipElement.textContent=formatUgRunAdviceText(matchedAdvice,slot,nowMs)
+tipElement.textContent=formatUgRunAdviceText(slot,nowMs)
 tipElement.hidden=false
 }
 if(activeCount===0)stopUgRunTick()
@@ -20639,7 +20613,7 @@ ugRunTickTimer=targetWindow.setInterval(refreshUgRunCountdowns,1000)
 function renderUgStartTipForRequest(tipElement,evalReq,isStillValidFn,formatFn=null){if(!isModuleEnabled||!tipElement||!evalReq){hideUgStartTip(tipElement)
 return
 }
-const requestKey=evalReq.cacheKey
+const requestKey=evalReq.cacheKey + "::focus=" + (evalReq.focusFloors||[]).join(",")
 if(ugStartCache.has(evalReq.cacheKey)&&hasFocusedFloorsAtTargetRuns(ugStartCache.get(evalReq.cacheKey),evalReq)){const cached=ugStartCache.get(evalReq.cacheKey)
 tipElement.dataset.reqKey=requestKey
 tipElement.textContent=formatFn?formatFn(cached):cached.summaryText
@@ -20647,10 +20621,9 @@ tipElement.hidden=false
 return
 }
 if(tipElement.dataset.reqKey!==requestKey){tipElement.dataset.reqKey=requestKey
-if(tipElement.hidden||!tipElement.textContent){tipElement.textContent="正在评估当前队伍最优起始层…"
+tipElement.textContent="正在评估当前队伍最优起始层…"
 tipElement.hidden=false
-}
-}
+}else if(!tipElement.hidden)return
 evaluateUgStartCached(evalReq)
 .then(advice=>{if(!isModuleEnabled||!tipElement.isConnected||tipElement.dataset.reqKey!==requestKey)return
 if(typeof isStillValidFn==="function"&&!isStillValidFn()){hideUgStartTip(tipElement)
@@ -20925,7 +20898,7 @@ if(!req?.recommendReq?.candidate_pool?.length||req.teamSize<=0)return null
 return{recommendReq:req.recommendReq,globalRecommendReq:req.globalRecommendReq,lowWinThreshold:core.LOW_WIN_RATE_THRESHOLD,liveBansByUid:req.liveBansByUid,moveNamesZh:catalog.move_names_zh||{},compareRuns:req.recommendReq.search?.final_runs||req.recommendReq.final_runs||(depth==="deep"?120:80)}
 }
 function tickPrecompute(){
-if(!isModuleEnabled||documentRef.hidden||!bridge.isThreadless?.()||!bridge.isIdle?.())return
+if(!isModuleEnabled||documentRef.hidden||!turboOn()||!bridge.isIdle?.())return
 if(stateMap.screen.loading||stateMap.evt.loading||stateMap.tower.loading||ugPlanState.loading||applyingTeam)return
 try{
 const saveState=readSave()
@@ -21299,22 +21272,30 @@ renderUgPlannerPanel()
 for(const runCta of contentEl.querySelectorAll("[data-ugp-trigger-run]")){runCta.addEventListener("click",()=>runUgPlanner())
 }
 }
+function cancelUnusedUgTips(){
+if(ugStartInflight.size&&!documentRef.querySelector("#evt-pick.open #pkc-ug-evt-start-tip:not([hidden])")){
+bridge.cancelPending("ug_start","当前页面不再需要地下估算")
+}
+}
 function syncUndergroundBays(){if(!isModuleEnabled||applyingTeam||ugPlanState.applying)return
 const ugRoot=documentRef.getElementById("ug-root")
+if(!ugScreenShowing()||documentRef.hidden){
 if(!ugScreenShowing())autoRunLeft("ug")
-if(!ugRoot){stopUgRunTick()
+cancelUnusedUgTips()
+stopUgRunTick()
 return
 }
 ensureUgPlannerPanel()
 const bayElements=ugRoot.querySelectorAll(".ug-bay[data-bay]")
-if(!bayElements.length){stopUgRunTick()
+if(!bayElements.length){cancelUnusedUgTips()
+stopUgRunTick()
 renderUgPlannerPanel()
 return
 }
 const saveState=readSave()
-const isNight=readIsNightFlag()
 const nowMs=Date.now()
 let hasRunningBay=false
+let hasIdleTip=false
 let liveFriendMap=null
 for(const bayElement of bayElements){const existingTip=bayElement.querySelector(".pkc-ug-start-tip")
 const bay=Math.max(0,Math.trunc(Number(bayElement.dataset.bay)||0))
@@ -21325,24 +21306,10 @@ continue
 hasRunningBay=true
 const tipElement=ensureBayUgStartTip(bayElement,bay)
 tipElement.classList.add("is-run")
-const rawMons=Array.isArray(slot.mons)?slot.mons:[]
-const themes=Array.isArray(catalog?.underground_themes)?catalog.underground_themes:[]
-const tObj=themes.find(t=>t.key===slot.theme)||null
-const slotStartMs=Number(slot.start)
-const runIsNight=Number.isFinite(slotStartMs)&&slotStartMs>0?isNightAtTimestamp(slotStartMs):isNight
-const actualFrom=Math.max(1,Math.trunc(Number(slot.from)||1))
-const evalReq=
-rawMons.length===3&&(!slot.theme||tObj)
-?core.buildUndergroundStartEvalRequest(catalog,saveState,{gd:bridge.getMainGameData(),bay,rawMons,themeKey:slot.theme||"galleries",themeTypes:tObj?.types||["normal","bug","flying"],cacheTag:slot.id||`run_${bay}`,lootBonus:Number(slot.fb)||0,isNight:runIsNight,objective:ugPlanStrategy==="max_depth"?"depth":"value",focusFloors:[actualFrom]
-})
-:null
-if(evalReq){renderUgStartTipForRequest(tipElement,evalReq,()=>isModuleEnabled&&bayElement.classList.contains("run"),advice=>{ugRunTipMeta.set(bay,{slotId:slot.id,advice})
-return formatUgRunAdviceText(advice,slot,Date.now())
-}
-)
-}else{tipElement.textContent=formatUgRunAdviceText(null,slot,nowMs)
+tipElement.dataset.reqKey=""
+const text=formatUgRunAdviceText(slot,nowMs)
+if(tipElement.textContent!==text)tipElement.textContent=text
 tipElement.hidden=false
-}
 continue
 }
 if(!bayElement.classList.contains("idle")||!saveState){hideUgStartTip(existingTip)
@@ -21363,16 +21330,18 @@ const domSnap={ugThemeText:bayElement.querySelector(".ug-theme")?.textContent||"
 }
 const curFrom=Number(bayElement.querySelector(`select[data-ug-from="${bay}"]`)?.value||0)||0
 const idleObjective=ugPlanStrategy==="max_depth"?"depth":"value"
-const evalReq=core.buildUndergroundStartEvalRequest(catalog,saveState,{gd:bridge.getMainGameData(),bay,...(fallbackUids?{teamUids:fallbackUids}:{}),domSnap,friendMonsByUid:(liveFriendMap||=buildLiveFriendMonsMap()),isNight,objective:idleObjective,...(curFrom>0?{focusFloors:[curFrom]}:{})
+const evalReq=core.buildUndergroundStartEvalRequest(catalog,saveState,{gd:bridge.getMainGameData(),bay,...(fallbackUids?{teamUids:fallbackUids}:{}),domSnap,friendMonsByUid:(liveFriendMap||=buildLiveFriendMonsMap()),objective:idleObjective,...(curFrom>0?{focusFloors:[curFrom]}:{})
 })
 if(!evalReq){hideUgStartTip(existingTip)
 continue
 }
 const tipElement=ensureBayUgStartTip(bayElement,bay)
+hasIdleTip=true
 tipElement.classList.remove("is-run")
 renderUgStartTipForRequest(tipElement,evalReq,()=>isModuleEnabled&&bayElement.classList.contains("idle"),advice=>formatUgIdleAdviceText(advice,curFrom,Date.now())
 )
 }
+if(!hasIdleTip)cancelUnusedUgTips()
 if(hasRunningBay)ensureUgRunTick()
 else stopUgRunTick()
 renderUgPlannerPanel()
@@ -23284,6 +23253,9 @@ syncTowerPanel()
 syncUndergroundBays()
 },40)
 }
+documentRef.addEventListener?.("change",event=>{
+if(event.target?.matches?.("#ug-root select[data-ug-from]"))scheduleObserve()
+})
 const RELEVANT_TEAM_REC_IDS=new Set(["screen-team","screen-raid","screen-tower","screen-map","screen-underground","ug-root","tower-root","evt-pick","evt-lend","evt-seg","evt-lendline","friends-root","modal-root","team-slots","evt-team"])
 const IGNORED_TEAM_REC_MUT_SEL="#arena, #arena-fx, #pkc-pace-panel, #pkc-battle-log-modal, #pkc-team-rec-screen, #pkc-team-rec-evt, #pkc-team-rec-tower, #pkc-ug-planner, #pkc-mz-pop, #pkc-tb-env, #pkc-helper-host, #pkc-minimap-host, #pkc-mega-farm-host, .pkc-ug-start-tip, .ug-fx"
 const RELEVANT_TEAM_REC_SUBTREE_SEL="#evt-pick, #screen-team, #screen-tower, #screen-underground, #tower-root, #ug-root, .ug-bay"
@@ -23689,6 +23661,7 @@ const win=megaChipWindow()
 const saveState=readSave()
 if(!win||!saveState)return
 const zoneId=win.boss
+const jobKind=turboOn()?"megachip":"megachip_manual"
 const grow=megaChip.growth
 const token=++megaChip.token
 const sig=megaRosterSig(saveState,zoneId)
@@ -23723,7 +23696,7 @@ if(!stageReq.recommendReq.candidate_pool.length||stageReq.teamSize<=0)throw new 
 const plain=megaChip.sig===sig?megaChip.plain[tier]?.rec:null
 if(grow&&plain?.team?.length)stageReq.recommendReq.base_hint=plain.team.map(m=>({uid:m.uid,id:m.id,level:m.level,rank:m.rank||0,ban:m.ban||[]}))
 const res=await bridge.runRecommend({
-kind:"megachip",
+kind:jobKind,
 recommendReq:stageReq.recommendReq,
 globalRecommendReq:null,
 lowWinThreshold:0,
@@ -23789,7 +23762,7 @@ megaChip.phase=tier
 megaChip.progress=`${Math.round((at / rounds)*100)}%`
 renderMegaChip()
 const more=await bridge.runRecommend({
-kind:"megachip",
+kind:jobKind,
 recommendReq:{...baseReq,...extra},
 globalRecommendReq:null,
 lowWinThreshold:0,
@@ -23867,9 +23840,10 @@ const pct=tier=>{
 const rate=win&&megaChip.ranZone===win.boss?megaChip.plain[tier]?.rec?.win_rate:null
 return rate==null?"--":`${Math.round(rate*100)}%`
 }
-const text=!win?"团体战 待公布":megaChip.running&&!(megaChip.plain[1]&&megaChip.ranZone===win.boss)?`团体战 ${megaChip.progress}`:`团体战 ${pct(1)} · ✦${pct(6)}`
+const clickToRun=win&&!turboOn()&&!megaChip.running&&(megaChip.ranZone!==win.boss||!megaChip.plain[1])
+const text=!win?"团体战 待公布":clickToRun?"团体战 · 点击计算":megaChip.running&&!(megaChip.plain[1]&&megaChip.ranZone===win.boss)?`团体战 ${megaChip.progress}`:`团体战 ${pct(1)} · ✦${pct(6)}`
 if(button.textContent!==text)button.textContent=text
-const tip=win?`${monName(win.boss)}：普通 ${pct(1)}，✦闪光 ${pct(6)}。点开看两队阵容`:"周二超级团体战：还没读到首领"
+const tip=clickToRun?"打开后计算普通和闪光阵容":win?`${monName(win.boss)}：普通 ${pct(1)}，✦闪光 ${pct(6)}。点开看两队阵容`:"周二超级团体战：还没读到首领"
 if(button.title!==tip)button.title=tip
 }
 function placeMegaPop(){
@@ -24075,6 +24049,12 @@ runMegaChip()
 }
 function setMegaPopOpen(open){
 megaChip.open=Boolean(open)
+if(!megaChip.open&&megaChip.running&&!turboOn()){
+megaChip.again=false
+megaChip.sig=""
+bridge.cancelPending("megachip_manual","已关闭团体战面板")
+bridge.cancelPending("megachip","已关闭团体战面板")
+}
 renderMegaChip()
 if(!megaChip.open)return
 const win=megaChipWindow()
@@ -24085,6 +24065,7 @@ if(win&&saveState&&!megaChip.running&&(megaChip.ranZone!==win.boss||megaChip.sig
 function tickMegaChip(){
 if(!isModuleEnabled||!megaChip.button)return
 renderMegaChipLabel()
+if(!turboOn()&&!megaChip.open)return
 const win=megaChipWindow()
 if(!win||megaChip.running||documentRef.hidden||megaChip.button.hidden||!megaChip.button.isConnected)return
 if(megaChip.ranZone===win.boss&&megaChip.plain[1])return
@@ -33477,7 +33458,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.6 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.7 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>

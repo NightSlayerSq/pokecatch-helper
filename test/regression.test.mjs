@@ -109,3 +109,104 @@ test("异色伊裴尔塔尔固定阵容模拟，分段计算和同步结果相�
   assert.equal(coop.win_rate, sync.win_rate)
   assert.ok(sync.win_rate > 0.98)
 })
+
+const ugTeam = [74451,609,103].map((id,i) =>
+  ({id,uid:"ug"+i,level:100,rank:5,shiny:true,shiny_bonus:0.14}))
+const ug = {theme_types:["electric","steel","poison"],start_floor:150,
+  max_dex:721,seed:42,official_duration:true,runs:25,team:ugTeam}
+const side = mods.side_modes
+
+test("地下复核在单线程分批，样本、回放、队员统计和掉落与同步版相同", async () => {
+  const req = {...ug,mode:"recommend_underground",candidate_pool:ugTeam,
+    final_runs:25,optimize_bans:false}
+  const sync = side.recommendUndergroundFromRequest(gd,req)
+  let verifying = false, pauses = 0
+  side.coop.pause = async () => {if(verifying) pauses++}
+  try {
+    const result = await side.recommendUndergroundFromRequestCo(gd,req,{
+      onProgress:({label}) => {if(label.includes("复核")) verifying=true}
+    })
+    assert.ok(pauses >= 13)
+    assert.equal(result.sim.runs,25)
+    assert.deepEqual(result,sync)
+    const direct = side.dispatchSideModeRequest(gd,{...ug,mode:"simulate_underground"})
+    assert.deepEqual(await side.simulateUndergroundFromRequest(gd,ug,{cooperative:true}),direct)
+  } finally {side.coop.pause=null}
+})
+
+test("单线程取消地下估算后不继续计算，下一轮能正常复用各层初筛结果", async () => {
+  const req = {team:ugTeam,themeTypes:ug.theme_types,candidateFloors:[25,100,150],
+    focusFloors:[150],maxDex:721,seed:42,runs:61}
+  let pauses=0
+  side.coop.pause=async()=>{if(++pauses===3)throw new Error("stop")}
+  try {
+    await assert.rejects(core.evaluateUndergroundStartFloorsCo(gd,req),/stop/)
+    assert.equal(pauses,3)
+    side.coop.pause=async()=>{}
+    const result=await core.evaluateUndergroundStartFloorsCo(gd,req)
+    assert.equal(result.evaluations.find(x=>x.startFloor===150).runs,61)
+    const sync=core.evaluateUndergroundStartFloors(gd,req)
+    for(const ev of result.evaluations){
+      const other=sync.evaluations.find(x=>x.startFloor===ev.startFloor)
+      for(const k of ["runs","avgFloor","p10Floor","p50Floor","p90Floor","durationMin"])
+        assert.equal(ev[k],other[k])
+      assert.ok(Math.abs(ev.value-other.value)<1e-6)
+    }
+  } finally {side.coop.pause=null}
+})
+
+test("先模拟深层再限制层数，不会沿用长途的清层记录和耗时",()=>{
+  const run=max_floor=>side.simulateUndergroundFromRequest(gd,
+    {...ug,skip_replay:true,track_mon_stats:false,max_floor})
+  run(1000)
+  const short=run(151)
+  side.clearUgCaches()
+  assert.deepEqual(short,run(151))
+  assert.ok(short.avg_duration_min<run(155).avg_duration_min)
+})
+
+test("同一队伍的闪光加成、口味或借用状态改变后重算",()=>{
+  const changed=delta=>ugTeam.map((m,i)=>i===0?{...m,...delta}:m)
+  assert.ok(core.ugTeamsMatchForAdvice(ugTeam,changed({}),gd))
+  for(const delta of [{shiny_bonus:.08},{taste:{h:"atk",up:{def:.1}}},{is_lent:true}])
+    assert.equal(core.ugTeamsMatchForAdvice(ugTeam,changed(delta),gd),false)
+})
+
+const tips = new Function("core",between("function formatReturnClockZh(","let ugRunTickTimer=")+
+  "\nreturn {idle:formatUgIdleAdviceText,run:formatUgRunAdviceText}")(core)
+
+test("起点不同时，区间和耗时都取所选层，未估算时不套用推荐层",()=>{
+  const advice={recommendedFloor:100,evaluations:[
+    {startFloor:100,runs:200,p10Floor:210,p50Floor:250,p90Floor:288,durationMin:99},
+    {startFloor:150,runs:200,p10Floor:262,p50Floor:297,p90Floor:327,durationMin:49}]}
+  const tip=tips.idle(advice,150)
+  assert.match(tip,/当前选 150 层.*200 次.*297 层.*262–327 层.*49 分钟/)
+  assert.match(tips.idle(advice,25),/暂无估算/)
+})
+
+test("出发后只读本趟通关层和返回时间，首战失败、召回和缺记录均不虚报",()=>{
+  const now=Date.now()
+  const slot={from:150,end:now+1150000,res:{floors:214,lost:"wild"}}
+  const tip=tips.run(slot,now)
+  assert.match(tip,/150 层出发.*214 层.*19 分 10 秒/)
+  assert.doesNotMatch(tip,/模拟|建议|期望/)
+  for(const floors of [0,149])
+    assert.match(tips.run({...slot,res:{floors,lost:"guard"}},now),/首层未通过.*150 层守卫/)
+  assert.match(tips.run({...slot,res:{}},now),/待同步/)
+  assert.doesNotMatch(tips.run({...slot,recalled:now},now),/214|剩余/)
+  assert.match(tips.run(slot,slot.end),/已返回/)
+})
+
+test("单线程空闲时不提前计算历史配队或顶栏团体战",()=>{
+  let count=0
+  const tasks=new Function("isModuleEnabled","documentRef","bridge","turboOn","megaChip",
+    "renderMegaChipLabel","megaChipWindow","stateMap","runMegaChip",
+    between("function tickPrecompute(){","const preTimer=")+
+    between("function tickMegaChip(){","function mountMegaChip(")+
+    "\nreturn [tickPrecompute,tickMegaChip]")(
+      true,{hidden:false},{isThreadless:()=>true,isIdle:()=>true},()=>false,
+      {button:{isConnected:true},open:false},()=>{},()=>({boss:1}),
+      {screen:{},evt:{},tower:{}},()=>count++)
+  for(const task of tasks)task()
+  assert.equal(count,0)
+})
