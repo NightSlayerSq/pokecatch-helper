@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.1.7
+// @version      3.1.8
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -7479,6 +7479,16 @@ function recommendTeams(...args){
 return runGenSync(recommendTeamsGen(...args))
 }
 
+// 普通配队共用一轮复核。胜率相同先排除拖平，再选回合少的队伍。
+function pickStrategyTeams(entries){
+const stableOrder=(a,b)=>b.sim.win_rate - a.sim.win_rate||a.sim.stall_rate - b.sim.stall_rate||a.sim.avg_rounds - b.sim.avg_rounds
+const ordered=entries.slice().sort(stableOrder)
+const stable=ordered[0]
+const fast=ordered.filter(x=>x.sim.win_rate>=SPEED_FARM_MIN_WIN_RATE - 1e-9&&x.sim.stall_rate<=1e-9)
+fast.sort((a,b)=>a.sim.avg_rounds - b.sim.avg_rounds||stableOrder(a,b))
+const speed=fast[0]&&fast[0].sim.avg_rounds<stable.sim.avg_rounds?fast[0]:stable
+return{stable,speed,status:!fast.length?"unqualified":speed===stable?"same":"faster"}
+}
 function* recommendTeamsGen(gd,battles,gauntlet,candidatePool,rawConstraints,params,opts=null){const t0=performance.now()
 const out={elapsed_ms:0.0,candidates_total:0,shortlist_count:0,recommendations:[],candidate_rankings:[]
 }
@@ -7608,7 +7618,9 @@ for(let i=0;i<Math.min(byOverall.length,20);i++){const cs=cscores[byOverall[i]]
 out.candidate_rankings.push({id:cs.id,level:cs.level,analytical_score:cs.analytical_score,dot_score:cs.dot_score,cc_score:cs.cc_score,tank_score:cs.tank_score,role_hint:cs.role_hint
 })
 }
-const speedFarm=Boolean(params.speedFarm)
+// 两个按钮走同一条搜索路径，爆发候选也能参与稳定策略的复核。
+const shared=Boolean(params.sharedFinalists)
+const speedFarm=shared||Boolean(params.speedFarm)
 const speedFarmTwoSwap=Boolean(params.speedFarmTwoSwap)
 if(anyBoss){const nOverall=Math.max(targetTeamSize,Math.trunc(slCap*(speedFarm?0.4:0.55)))
 for(let i=0;i<byOverall.length&&shortlist.length<nOverall;i++)pushSlCapped(byOverall[i],false)
@@ -8082,9 +8094,9 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 }
 const refineLimit=poolTeams.length
 let provenPerfect=false
-if(!speedFarm&&!growth&&params.topK===1&&poolTeams.length&&poolTeams[0].team.length>=targetTeamSize&&poolTeams[0].sim&&poolTeams[0].sim.win_rate>=1.0&&poolTeams[0].sim.stall_rate<=0.0){const[,proof]=yield*evalTeamStep(poolTeams[0].team,760,300)
+if((!speedFarm||shared)&&!growth&&params.topK===1&&poolTeams.length&&poolTeams[0].team.length>=targetTeamSize&&poolTeams[0].sim&&poolTeams[0].sim.win_rate>=1.0&&poolTeams[0].sim.stall_rate<=0.0){const[,proof]=yield*evalTeamStep(poolTeams[0].team,760,300)
 provenPerfect=proof.win_rate>=1.0&&proof.stall_rate<=0.0
-if(provenPerfect)poolTeams.length=1
+if(provenPerfect&&!shared)poolTeams.length=1
 }
 const occupiedSigs=new Set()
 const preservedSnapshots=[]
@@ -8459,7 +8471,7 @@ for(let i=0;i<uniquePool.length;i++)poolTeams.push(uniquePool[i])
 							addStart(fillFrom([], mix.concat(byOverall)))
 						}
 					}
-					const isPerfect = sim => !speedFarm && sim.win_rate >= 0.9999 && sim.stall_rate <= 0.0
+					const isPerfect = sim => (!speedFarm || (shared && provenPerfect)) && sim.win_rate >= 0.9999 && sim.stall_rate <= 0.0
 					yield* prefetch(notInMemo(starts, 700, R2), 700, R2)
 const scored = []
 for (const team of starts) scored.push(yield* tuneBans(team, R2, 700))
@@ -8842,6 +8854,17 @@ team[0]=tmp
 }
 }
 }
+// 精修会在较少场次下筛掉同队不同禁招或不同出战顺序。保留这些方案进入同一批最终模拟。
+if(shared){
+const seen=new Set(finalists.map(t=>orderedTeamKey(t,0,0)))
+for(const {team} of refinedTeams){
+const key=orderedTeamKey(team,0,0)
+if(!seen.has(key)){
+seen.add(key)
+finalists.push(team)
+}
+}
+}
 const finalRuns=Math.max(evalRuns,params.finalRuns)
 emitProgress(92,"高精度胜率复核")
 const finalReady=params.captureReplay?null:yield* prefetch(finalists,0,finalRuns, -1e18,0,[],true)
@@ -8861,12 +8884,16 @@ const roles=team.map((_,i)=>classifyRole(sim.per_mon[i],avgTaken,maxShare,anyBos
 out.recommendations.push({rank:1,team,roles,sim,score})
 emitProgress(92 + ((fi + 1) / Math.max(1,finalists.length))*4,"高精度胜率复核")
 }
-out.recommendations.sort((a,b)=>b.score - a.score)
-if(out.recommendations.length&&params.topK>0){const maxOut=Math.max(1,params.topK)
+if(shared&&out.recommendations.length){
+const {stable,speed,status}=pickStrategyTeams(out.recommendations)
+out.speedStatus=status
+out.recommendations=stable===speed?[stable]:params.speedFarm?[speed,stable]:[stable,speed]
+}else out.recommendations.sort((a,b)=>b.score - a.score)
+if(!shared&&out.recommendations.length&&params.topK>0){const maxOut=Math.max(1,params.topK)
 if(out.recommendations.length>maxOut){out.recommendations.length=maxOut
 }
 }
-for(let i=0;i<out.recommendations.length;i++){out.recommendations[i].rank=i + 1
+for(let i=0;i<out.recommendations.length;i++){out.recommendations[i].rank=shared?1:i + 1
 }
 				out.elapsed_ms = performance.now() - t0
 				out.search_runs = searchRuns
@@ -8931,7 +8958,8 @@ if(sv.seed!=null)sp.seed=Math.trunc(Number(sv.seed))
 }
 if(req.speed_farm!=null)sp.speedFarm=Boolean(req.speed_farm)
 const deep=req.search_depth==="deep"||Boolean(sv&&typeof sv==="object"&&sv.search_depth==="deep")
-sp.speedFarmTwoSwap=sp.speedFarm&&(hasExplicitSfTwoSwap?explicitSfTwoSwap:deep)
+sp.sharedFinalists=Boolean(sv?.shared_finalists&&sp.topK===1&&!req.growth&&!sp.avoidTeams?.length)
+sp.speedFarmTwoSwap=(sp.speedFarm||sp.sharedFinalists)&&(hasExplicitSfTwoSwap?explicitSfTwoSwap:deep)
 return sp
 }
 // ===== 按现有资源养成：用背包里的糖果、宝石和钱，找「花得最少、提升最大」的方案 =====
@@ -9476,7 +9504,7 @@ const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] 
 				} else {
 					res = yield* recommendTeamsGen(gd, battles, gauntlet, pool, c, sp, opts)
 				}
-				return {
+				const result = {
 					mode: "recommend",
 					...(growthInfo ? {growth_info: growthInfo} : {}),elapsed_ms:res.elapsed_ms,					candidates_total: res.candidates_total,
 					search_runs: res.search_runs,
@@ -9485,6 +9513,12 @@ const seeds = baseTop ? [baseTop.team.map(m => m.uid), ...(sp.seedTeams || [])] 
 })),per_battle:rt.sim.per_battle,sim:formatSimResult(rt.sim,rt.team)
 })),candidate_rankings:res.candidate_rankings
 }
+if(res.speedStatus){
+result.speed_status=res.speedStatus
+result.speed_requested=Boolean(sp.speedFarm)
+if(result.recommendations.length>1)result.other_strategy=result.recommendations.pop()
+}
+return result
 }
 return{monSpecToJson,formatSimResult,isCandidateExcluded,canAddToTeam,analyticalRa,analyticalBossStatus,SPEED_FARM_MIN_WIN_RATE,SPEED_FARM_BASE_BONUS,SPEED_FARM_ROUND_CAP,SPEED_FARM_ROUND_WEIGHT,computeTeamObjective,classifyRole,computeCandidateScores,makeCandidateDedupKey,isSamePoolCand,recommendTeams,parseRecommendConstraints,parseSearchParams,recommendFromRequest,recommendFromRequestAsync,runEvalJob,runEvalJobCo,prepareEvalContext}
 })()
@@ -16276,7 +16310,7 @@ catalog
 })
 const distinctPhysicalCount=new Set(candidatePool.map(candidate=>candidate.source_uid||candidate.uid)).size
 const teamSize=Math.max(0,Math.min(6,distinctPhysicalCount))
-const search={...buildFastSearchParams(battles,searchDepth),speed_farm:speedFarm}
+const search={...buildFastSearchParams(battles,searchDepth),speed_farm:speedFarm,shared_finalists:supportsSpeedFarm&&!allowLevelUp&&!allowRankUp}
 if(Array.isArray(options?.seedTeams)&&options.seedTeams.length)search.seed_teams=options.seedTeams
 const growth=makeGrowthOption(region)
 if(growth&&growthLevelCap>0)growth.level_cap=growthLevelCap
@@ -16467,6 +16501,7 @@ prunedStatusUids.add(physicalUid)
 }
 }
 if(prunedStatusUids.size>0){comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+comparison.pruned=true
 }
 }
 items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
@@ -16521,6 +16556,7 @@ prunedStatusUids.add(physicalUid)
 }
 }
 if(prunedStatusUids.size>0){comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+comparison.pruned=true
 }
 }
 items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
@@ -16582,6 +16618,7 @@ prunedStatusUids.add(physicalUid)
 }
 }
 if(prunedStatusUids.size>0){comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+comparison.pruned=true
 }
 }
 items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
@@ -17921,6 +17958,7 @@ prunedStatusUids.add(physicalUid)
 }
 }
 if(prunedStatusUids.size>0){comparison=compareWinOrSpeedBanGain(liveSim,currentSim,compareOptions)
+comparison.pruned=true
 }
 }
 items=applyPrunedStatusItems(diff.items,prunedStatusUids,false)
@@ -18872,8 +18910,8 @@ let cachedPokemonNamesZh=null
 let appliedNamesRef=null
 let nextRequestId=1
 let cachedMainGameData=null
-const TURBO_ENGINE_ID="eadf121c56ea0"
-const TURBO_CODE_ID="cadf121c56ea0"
+const TURBO_ENGINE_ID="e7bc7ac510804"
+const TURBO_CODE_ID="c7bc7ac510804"
 const pendingRequests=new Map()
 function readPokemonNamesZh(){if(cachedPokemonNamesZh)return cachedPokemonNamesZh
 const rawMap=targetWindow?.I18N_DATA?.["zh-Hans"]?.pokemon
@@ -19197,8 +19235,11 @@ const req=plan?payload.ugPlanReq:payload.recommendReq
 const pool=(plan?req.candidatePool:req.candidate_pool)||[]
 const strong=pool.reduce((n,m)=>n + (m.level>=90?1:0),0)
 const underground=plan||req.mode==="recommend_underground"
-const dropLow=!underground&&!req.growth&&strong>=60
+const paired=req.mode==="recommend"&&req.search?.shared_finalists&&req.search.top_k===1&&!req.growth&&!req.search.avoid_teams?.length
+const dropLow=!paired&&!underground&&!req.growth&&strong>=60
 const text=JSON.stringify([payload.action,req,Boolean(payload.globalRecommendReq),payload.lowWinThreshold??null,plan?null:payload.liveBansByUid],(k,v)=>{
+if(paired&&k==="speed_farm")return undefined
+if(paired&&k==="excluded_uids")return v
 if(k==="xp"&&!underground)return req.growth&&v?Math.floor(v / 20000):undefined
 if(k==="seed_teams"||k==="base_hint"||k==="excluded_uids"||k==="exclusionCounts")return undefined
 if(dropLow&&(k==="candidate_pool"||k==="candidatePool"))return v.filter(m=>m.level>=70)
@@ -19230,7 +19271,25 @@ if(localJobs.size)scheduleCacheCleanup()
 else sharedMods.side_modes.clearUgCaches()
 },45000)
 }
-function runViaMainThread(payload){
+// 缓存包含两种策略的完整队伍和统计。切换后仅按新队伍检查当前禁招。
+async function runViaMainThread(payload){
+const response=await runCachedJob(payload)
+const result=response?.result
+if(!result?.speed_status||payload.action!=="recommend")return response
+const req=payload.recommendReq
+const speed=Boolean(req.speed_farm??req.search?.speed_farm)
+if(speed===result.speed_requested)return response
+result.speed_requested=speed
+if(result.other_strategy||response.banAlert?.hasDiff&&result.speed_status==="same"){
+const next=result.other_strategy||result.recommendations[0]
+if(result.other_strategy)result.other_strategy=result.recommendations[0]
+result.recommendations[0]=next
+const checked=await startLocalJob({kind:payload.kind,action:"evaluate_bans",battles:req.battles,gauntlet:req.gauntlet,recTeam:next.team,liveBansByUid:payload.liveBansByUid,moveNamesZh:payload.moveNamesZh,optSim:next.sim,seed:req.search.seed,speedFarm:speed})
+response.banAlert=checked.banAlert
+}
+return response
+}
+function runCachedJob(payload){
 const key=resultKey(payload)
 if(!key)return startLocalJob(payload)
 if(doneResults.has(key)){
@@ -20188,21 +20247,22 @@ function bestFlags(slotState){
 const grows=slotState?.allowLevelUp||slotState?.allowRankUp
 return`${slotState?.allowLevelUp?"l1":"l0"}${slotState?.allowRankUp?"r1":"r0"}${grows&&growthUseResources?"s":""}`
 }
-function getSeedTeams(kind,slotState,strategy){
-const rec=readBestStore()[bestStoreKey(slotState,strategy)]||{}
+function getSeedTeams(kind,slotState){
+const store=readBestStore()
+const records=["stable","speed"].map(key=>store[bestStoreKey(slotState,key)]||{})
 const out=[]
 const add=uids=>{
 if(!Array.isArray(uids)||!uids.length)return
 const sig=uids.slice().sort().join("|")
 if(!out.some(x=>x.slice().sort().join("|")===sig))out.push(uids.map(String))
 }
-add(rec[bestFlags(slotState)])
-for(const k of["l0r0","l1r0","l1r1","l0r1"])add(rec[k])
+for(const rec of records)add(rec[bestFlags(slotState)])
 if(kind!=="tower"){
 try{
 add([...readPartyUids(documentRef,kind==="evt"?"#evt-team":"#team-slots")])
 }catch{}
 }
+for(const k of["l0r0","l1r0","l1r1","l0r1"])for(const rec of records)add(rec[k])
 return out.slice(0,4)
 }
 function rememberBestTeam(slotState,strategy,team){
@@ -20398,7 +20458,7 @@ speedButton.classList.toggle("is-on",effectiveStrategy==="speed")
 speedButton.setAttribute("aria-pressed",String(effectiveStrategy==="speed"))
 }
 if(speedWrap){speedWrap.classList.toggle("is-disabled",!strategyState.allowed)
-speedWrap.title=strategyState.reason
+speedWrap.title=strategyState.allowed&&slotState.stageReq?.recommendReq?.search?.shared_finalists?"在模拟胜率 ≥95% 且无拖平的候选队中选回合最少的队伍，未找到更快的达标队伍时沿用稳定队":strategyState.reason
 }
 }
 function bindStrategyHandlers(kind,panel){const idPrefix=kind==="evt"?"pkc-tr-evt":kind==="tower"?"pkc-tr-tower":"pkc-tr-story"
@@ -20893,7 +20953,7 @@ const depth=getSearchDepthForKind(kind)
 const live=stateMap[kind]
 const current=live.stageKey===makeStageKey(kind,spec)
 const slot=current?live:{stageKey:makeStageKey(kind,spec),strategy:"stable",allowLevelUp:live.allowLevelUp,allowRankUp:live.allowRankUp,cache:new Map()}
-const req=core.buildStageRequest(catalog,bridge.getMainGameData(),isMegaPrep(spec)?savePrepView(saveState):saveState,spec,depth,slot.strategy,{allowUnequipMega:isAllowUnequipMega(),allowLevelUp:Boolean(slot.allowLevelUp),allowRankUp:Boolean(slot.allowRankUp),useResources:growthUseResources,shopRegion:growthShopRegion(saveState),lendOffers:kind==="evt"||isMegaPrep(spec)?readLendOffersFor(spec):[],isNight:isMegaPrep(spec)?false:readIsNightFlag(),seedTeams:getSeedTeams(kind,slot,slot.strategy==="speed"?"speed":"stable")})
+const req=core.buildStageRequest(catalog,bridge.getMainGameData(),isMegaPrep(spec)?savePrepView(saveState):saveState,spec,depth,slot.strategy,{allowUnequipMega:isAllowUnequipMega(),allowLevelUp:Boolean(slot.allowLevelUp),allowRankUp:Boolean(slot.allowRankUp),useResources:growthUseResources,shopRegion:growthShopRegion(saveState),lendOffers:kind==="evt"||isMegaPrep(spec)?readLendOffersFor(spec):[],isNight:isMegaPrep(spec)?false:readIsNightFlag(),seedTeams:getSeedTeams(kind,slot)})
 if(!req?.recommendReq?.candidate_pool?.length||req.teamSize<=0)return null
 return{recommendReq:req.recommendReq,globalRecommendReq:req.globalRecommendReq,lowWinThreshold:core.LOW_WIN_RATE_THRESHOLD,liveBansByUid:req.liveBansByUid,moveNamesZh:catalog.move_names_zh||{},compareRuns:req.recommendReq.search?.final_runs||req.recommendReq.final_runs||(depth==="deep"?120:80)}
 }
@@ -21672,7 +21732,7 @@ shopRegion:growthShopRegion(saveState),
 :{}),
 lendOffers:kind==="evt"||isMegaPrep(stageSpec)?readLendOffersFor(stageSpec):[],
 isNight:isMegaPrep(stageSpec)?false:readIsNightFlag(),
-seedTeams:getSeedTeams(kind,slotState,slotState.strategy==="speed"?"speed":"stable")
+seedTeams:getSeedTeams(kind,slotState)
 })
 }catch(error){slotState.loading=false
 slotState.error=error?.message||"构建推荐请求失败。"
@@ -22211,7 +22271,8 @@ return`<button type="button" class="pkc-tr-ban-link" data-detail-uid="${esc(diff
 })
 .filter(Boolean)
 if(itemLinks.length){const onlyUnbanDamaging=banAlert.reason==="unban_damaging"
-const headText=hasUnbanDamaging&&onlyUnbanDamaging?`伤害招禁用提醒（打其他玩法记得解禁！共 ${itemLinks.length} 只需解禁伤害技）`:hasUnbanDamaging?`招式与伤害招提醒（共 ${itemLinks.length} 只）：当前设置${metricLabel} ${liveText} → 预估配置 ${optText}（${deltaText}）`:`变化技优化提醒（共 ${itemLinks.length} 只）：当前设置${metricLabel} ${liveText} → 预估配置 ${optText}（${deltaText}）`
+const changeLabel=banAlert.pruned?"仅按下方改动后":"预估配置"
+const headText=hasUnbanDamaging&&onlyUnbanDamaging?`伤害招禁用提醒（打其他玩法记得解禁！共 ${itemLinks.length} 只需解禁伤害技）`:hasUnbanDamaging?`招式与伤害招提醒（共 ${itemLinks.length} 只）：当前设置${metricLabel} ${liveText} → ${changeLabel} ${optText}（${deltaText}）`:`变化技优化提醒（共 ${itemLinks.length} 只）：当前设置${metricLabel} ${liveText} → ${changeLabel} ${optText}（${deltaText}）`
 parts.push(`<div class="pkc-tr-ban-alert" role="status"><div class="pkc-tr-ban-alert-top"><div class="pkc-tr-ban-alert-hd">${esc(headText)}</div>${takeSyncButton()}</div><div class="pkc-tr-ban-alert-list">${itemLinks.join("")}</div></div>`)
 }
 }
@@ -22882,13 +22943,17 @@ bodyElement.innerHTML=`<div class="pkc-tr-msg is-warn">${esc(slotState.result?.g
 bindBodyCardInteractions(kind,bodyElement,slotState,[],gameData,isEvt)
 return
 }
+const winLabel=slotState.banAlert?.pruned&&slotState.banAlert.showAlert?"完整推荐配置胜率":"模拟胜率"
 const winPct=(winRate*100).toFixed(1)
 const simRuns=Number(topRec.sim?.runs)||0
 const errPct=simRuns>0&&winRate<1?196*Math.sqrt((winRate*(1 - winRate)) / simRuns):0
 const errHtml=errPct>=0.1?`<span title="按 ${simRuns} 场模拟估算的 95% 误差范围">±${errPct.toFixed(1)}</span>`:""
 const roundsText=Number(topRec.avg_rounds||0).toFixed(1)
-const strategyBadge=slotState.stageReq?.strategy==="speed"?`<span>策略 <b>速杀</b></span>`:""
-const metricsHtml=reqMode==="recommend_raid"?`<div class="pkc-tr-metrics"><span>模拟胜率 <b>${winPct}%</b></span>${errHtml}<span>平均 ${roundsText} 回合</span>${strategyBadge}<span>${raidBotText}</span></div>`:`<div class="pkc-tr-metrics"><span>模拟胜率 <b>${winPct}%</b></span>${errHtml}<span>平均剩余 HP ${((topRec.avg_remaining_hp_pct||0)*100).toFixed(0)}%</span><span>平均 ${roundsText} 回合</span>${strategyBadge}</div>`
+const speedStatus=slotState.result.speed_status
+const strategyBadge=slotState.stageReq?.strategy!=="speed"?"":speedStatus==="unqualified"
+?`<span>未找到胜率 ≥95% 且无拖平的速杀队，沿用稳定队</span>`
+:speedStatus==="same"?"<span>没有更快的达标队伍，沿用稳定队</span>":"<span>策略 <b>速杀</b></span>"
+const metricsHtml=reqMode==="recommend_raid"?`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均 ${roundsText} 回合</span>${strategyBadge}<span>${raidBotText}</span></div>`:`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均剩余 HP ${((topRec.avg_remaining_hp_pct||0)*100).toFixed(0)}%</span><span>平均 ${roundsText} 回合</span>${strategyBadge}</div>`
 const lowWinHtml=winRate<core.LOW_WIN_RATE_THRESHOLD?`<div class="pkc-tr-msg is-warn">当前宝可梦池最高模拟胜率仅 ${winPct}%（低于 5%），下方附培养参考阵容。</div>`:""
 const emptyFriendsHtml=reqMode==="recommend_raid"&&slotState.stageReq?.modeMeta?.subMode==="shiny"&&slotState.stageReq?.modeMeta?.raidRegionDone&&slotState.stageReq?.modeMeta?.raidBorrowMode==="max"&&Number(slotState.stageReq?.modeMeta?.friendPoolCount)===0?`<div class="pkc-tr-msg">当前暂无可借用的好友宝可梦（未登录同步好友列表或今日外借额度已用尽），已按纯自有阵容推荐。</div>`:""
 const perMonStats=topRec.sim?.per_mon_stats||[]
@@ -23690,7 +23755,7 @@ theory:tier===6&&!grow,
 shopRegion:growthShopRegion(saveState),
 lendOffers:readLendOffersFor(spec),
 isNight:false,
-seedTeams:getSeedTeams("screen",slotLike,"stable")
+seedTeams:getSeedTeams("screen",slotLike)
 })
 if(!stageReq.recommendReq.candidate_pool.length||stageReq.teamSize<=0)throw new Error("没有可以出战的宝可梦。")
 const plain=megaChip.sig===sig?megaChip.plain[tier]?.rec:null
@@ -33458,7 +33523,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.7 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.1.8 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>

@@ -210,3 +210,90 @@ test("单线程空闲时不提前计算历史配队或顶栏团体战",()=>{
   for(const task of tasks)task()
   assert.equal(count,0)
 })
+
+const chooseTeams = new Function("SPEED_FARM_MIN_WIN_RATE",
+  between("function pickStrategyTeams(", "function* recommendTeamsGen(") +
+  "\nreturn pickStrategyTeams")(core.SPEED_FARM_MIN_WIN_RATE)
+const entry = (win_rate,avg_rounds,stall_rate=0) => ({sim:{win_rate,avg_rounds,stall_rate}})
+
+test("盖诺赛克特 V 阶反馈：71.0% 比 65.1% 更稳，两队均未达到速杀门槛",()=>{
+  const first=entry(.651,13.6), second=entry(.710,13.9)
+  for(const candidates of [[first,second],[second,first]]){
+    const picks=chooseTeams(candidates)
+    assert.equal(picks.stable,second)
+    assert.equal(picks.speed,second)
+    assert.equal(picks.status,"unqualified")
+  }
+})
+
+test("速杀必须更快、胜率至少 95% 且无拖平，平局优先胜率",()=>{
+  const best=entry(.999,12), quick=entry(.95,9)
+  const picks=chooseTeams([entry(.949,6),entry(.99,7,.001),best,quick,entry(.98,10)])
+  assert.equal(picks.stable,best)
+  assert.equal(picks.speed,quick)
+  assert.equal(picks.status,"faster")
+  assert.equal(chooseTeams([quick,entry(.96,9),best]).speed.sim.win_rate,.96)
+  assert.equal(chooseTeams([entry(.96,12),best]).status,"same")
+  assert.equal(chooseTeams([entry(.99,8,.001),entry(.97,10)]).status,"same")
+})
+
+function genesect(strategy,more=[]){
+  const ids=[637,250,609,272,462,3,598,6,...more]
+  const mons=ids.map(id=>({id,uid:"m"+id,level:100,rank:5,shiny:![250,609].includes(id),
+    ban:id===3?["sleep-powder"]:[],...(id===272?{taste:{h:"atk",up:{spa:25}}}:{})}))
+  const dex=Object.fromEntries(Array.from({length:721},(_,i)=>[i+1,{shiny:i%2===0}]))
+  const lent={uid:"f:demo:1",id:74451,shiny:true,sb:18,rank:5,level:100,taste:{h:"spa",up:{atk:25}}}
+  return core.buildStageRequest(catalog,gd,{mons,dex,adv:{chapter:83,unlocked:101}},
+    {mode:"legend_elite",zoneId:649,tier:5},"deep",strategy,{lendOffers:[lent]})
+}
+
+test("盖诺赛克特深度搜索在两种策略下共用终选，精简禁招的胜率有单独标记",()=>{
+  const {recommendReq:req,liveBansByUid}=genesect("stable")
+  const a=mods.teambuilder.recommendFromRequest(gd,req)
+  const b=mods.teambuilder.recommendFromRequest(gd,genesect("speed").recommendReq)
+  assert.equal(a.recommendations.length,1)
+  assert.equal(a.speed_status,"unqualified")
+  assert.deepEqual(a.recommendations,b.recommendations)
+  const [rec]=a.recommendations
+  assert.equal(rec.sim.runs,1000)
+  assert.equal(rec.win_rate,rec.sim.win_rate)
+  const alert=core.evaluateBanOptimizationAlert(gd,req.battles,req.gauntlet,
+    rec.team,liveBansByUid,{}, {optSim:rec.sim})
+  assert.ok(alert.showAlert&&alert.pruned)
+  assert.ok(alert.diffItems.length> alert.items.length)
+  assert.notEqual(alert.optWinRate,rec.win_rate)
+})
+
+test("切换策略取完整队伍和对应的禁招提示，来回切换不会污染缓存",async()=>{
+  const bridgeFactory=new Function(between("const PKC_CREATE_WORKER_BRIDGE=","const PKC_TEAM_REC_UI=")+
+    "\nreturn PKC_CREATE_WORKER_BRIDGE")()
+  const win={setTimeout(fn,ms){return ms>=1000?null:setTimeout(fn,0)},clearTimeout,document:{}}
+  for(const firstSpeed of [false,true]){
+    const seen=[]
+    const fake={...mods,teambuilder:{...mods.teambuilder,async recommendFromRequestAsync(gd,req){
+      seen.push("search")
+      const make=(id,rate,rounds)=>({win_rate:rate,avg_rounds:rounds,team:[{id,uid:"m"+id}],
+        sim:{win_rate:rate,runs:600,avg_rounds:rounds}})
+      const stable=make(637,.99,12),speed=make(609,.96,9)
+      return {recommendations:[req.speed_farm?speed:stable],other_strategy:req.speed_farm?stable:speed,
+        speed_status:"faster",speed_requested:req.speed_farm}
+    }},team_rec_core:{...core,evaluateBanOptimizationAlert:{co:async(gd,b,g,team,live,names,opts)=>
+      ({uid:team[0].uid,optWinRate:opts.optSim.win_rate})}}}
+    const bridge=bridgeFactory({win,packJson:pack,sharedMods:fake})
+    try{
+      for(const fast of [firstSpeed,!firstSpeed,firstSpeed]){
+        const {recommendReq,liveBansByUid}=genesect(fast?"speed":"stable")
+        const r=await bridge.runRecommend({kind:"evt",recommendReq,liveBansByUid})
+        const rec=r.result.recommendations[0]
+        assert.equal(rec.team[0].id,fast?609:637)
+        assert.equal(r.banAlert.uid,rec.team[0].uid)
+        assert.equal(r.banAlert.optWinRate,rec.win_rate)
+      }
+      assert.equal(seen.length,1)
+      const {recommendReq}=genesect("stable")
+      recommendReq.candidate_pool[0].shiny_bonus=.2
+      await bridge.runRecommend({kind:"evt",recommendReq,liveBansByUid:genesect("stable").liveBansByUid})
+      assert.equal(seen.length,2)
+    }finally{bridge.destroy()}
+  }
+})
