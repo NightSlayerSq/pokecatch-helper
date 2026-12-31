@@ -16,7 +16,7 @@ function load(page, local = page, exportFn) {
   return new Function("unsafeWindow", "window", "exportFunction", "document", "localStorage",
     '"use strict";\n' + modules + `
     return { win: runtimeWindow, shared: PKC_HELPER_SHARED, catalog: PKC_BATTLE_CATALOG,
-             mods: PKC_SHARED_MODS, pack: JSON.parse(PKC_BATTLE_PACK_JSON) }`)(page, local, exportFn)
+             snapshot: PKC_CORE_DATA_AND_SNAPSHOT, mods: PKC_SHARED_MODS, pack: JSON.parse(PKC_BATTLE_PACK_JSON) }`)(page, local, exportFn)
 }
 
 test("Firefox 隔离环境不改页面 fetch，DOM 使用脚本窗口，游戏数据可延迟读取", () => {
@@ -56,7 +56,7 @@ test("只装脚本、连接、版本不符和断开时只保留一个模式标�
   const render = new Function("documentRef", "bridge",
     between("function syncTurboBadge(panel)", "bridge.onTurbo?.(") + "\nreturn syncTurboBadge"
   )(ui, {turboInfo: () => info})
-  for (const [state, label] of [["none","单线程"],["on","多线程 ×6"],["old","单线程 · 拓展需要更新"],["none","单线程"]]) {
+  for (const [state, label] of [["none","单线程"],["on","多线程"],["old","单线程 · 拓展需要更新"],["none","单线程"]]) {
     info = {state, threads: 6}
     render(panel)
     render(panel)
@@ -65,7 +65,7 @@ test("只装脚本、连接、版本不符和断开时只保留一个模式标�
   }
 })
 
-const {mods, catalog, pack} = load({})
+const {mods, catalog, pack, snapshot} = load({})
 const {data_loader: data, battle_sim: sim, team_rec_core: core} = mods
 const gd = data.loadGameData(pack)
 const mons = [462,409,71811,248,526,644].map((id,i) => ({id,uid:"u"+i,level:100,rank:5,shiny:true}))
@@ -79,13 +79,13 @@ function stage(lzTier, lzChroma) {
 }
 
 test("伊裴尔塔尔普通、精英 V 和异色战分别取值，异色按精英 V 计算等级和阶位", () => {
-  for (const [tier, shiny, power] of [[0,false,0.439],[5,false,0.546],[5,true,0.546*0.755]]) {
+  for (const [tier, shiny, power, hp] of [[0,false,0.443,5.542],[5,false,1.533,2.1627],[5,true,1.28772,1.8058545]]) {
     const [battle] = stage(tier, shiny).battles
     const pb = sim.prepareBattle(gd, data.parseBattleSpec(gd, battle))
     assert.equal(battle.is_night, true)
     assert.equal(battle.burst_move, "oblivion-wing")
     assert.ok(Math.abs(pb.resolvedPower - power) < 1e-10)
-    assert.equal(pb.resolvedHpPower, tier ? 6 : 5.62)
+    assert.ok(Math.abs(pb.resolvedHpPower - hp) < 1e-10)
     const boss = pb.enemyInit[0]
     assert.equal(boss.spec.shiny, shiny)
     assert.equal(boss.spec.id, 717)
@@ -296,4 +296,90 @@ test("切换策略取完整队伍和对应的禁招提示，来回切换不会�
       assert.equal(seen.length,2)
     }finally{bridge.destroy()}
   }
+})
+
+const mapSave = {mons:[],team:[],adv:{chapter:0,unlocked:101,nodes:[]},trainer:{since:123,id:123},mega:{g:{},s:{}}}
+const noon = new Date(2026,11,30,12).getTime()
+test("超级石按栖息路段列出多地来源，过滤未解锁、错时和已集齐的目标", () => {
+  const rows = snapshot.computeSnapshot(mapSave,noon,{hudSection:"tab-mega",needCasino:false}).megaPanel.rows
+  const row = key => rows.find(r=>r.key===key)
+  assert.equal(rows.length,42)
+  assert.equal(row("tyranitarite").placeParts.length,4)
+  assert.match(row("tyranitarite").placeParts.map(x=>x.label).join(),/山顶.*15号道路.*18号道路.*朋友狩猎/)
+  assert.equal(row("mawilite").placeParts.length,5)
+  assert.equal(row("tyranitarite").plan.ch,30)
+  assert.equal(row("tyranitarite").plan.sites.length,2)
+  assert.equal(snapshot.currentMegaPlan(mapSave,"houndoominite",noon),null)
+  assert.ok(snapshot.currentMegaPlan(mapSave,"houndoominite",new Date(2026,11,30,23).getTime()))
+  assert.equal(snapshot.currentMegaPlan({...mapSave,adv:{unlocked:5}},"gengarite",noon),null)
+  assert.equal(snapshot.currentMegaPlan(mapSave,"metagrossite",noon),null)
+  const both = {g:{gengarite:[0,1]},s:{gengarite:[1,0]}}
+  assert.equal(snapshot.currentMegaPlan({...mapSave,mega:both},"gengarite",noon),null)
+  const waiting = snapshot.currentMegaPlan({...mapSave,mega:{wait:{gengarite:0}}},"gengarite",noon)
+  assert.equal(waiting.waiting,true)
+  assert.deepEqual(waiting.team,[])
+})
+
+test("隐蔽拾取优先补空位，满队从末尾换人，保留必要队员，缺人不改存档", () => {
+  const plan = snapshot.currentMegaPlan(mapSave,"galladite",noon)
+  assert.deepEqual(plan.team,[475,282])
+  const party = [3,6,9,149,94,181,475,282].map(id=>({uid:String(id),id}))
+  const s = {mons:party,team:party.slice(0,6).map(m=>m.uid)}
+  const before = structuredClone(s)
+  assert.deepEqual(snapshot.megaPartyChanges(s,plan.team).changes,[
+    {id:475,uid:"475",out:"181"},{id:282,uid:"282",out:"94"}])
+  assert.ok(snapshot.megaPartyChanges(s,[475,308]).error)
+  assert.deepEqual(s,before)
+  s.team[5]="282"
+  assert.deepEqual(snapshot.megaPartyChanges(s,plan.team).changes,[{id:475,uid:"475",out:"94"}])
+  s.team.shift()
+  assert.deepEqual(snapshot.megaPartyChanges(s,plan.team).changes,[{id:475,uid:"475"}])
+})
+
+test("开刷根据每张地图重新选择截断点，避开特殊格与游走者，拾取按战斗数计算", () => {
+  const plan={kind:"wild",sites:[{name:"A",weight:1},{name:"B",weight:3}]}
+  const wild={type:"wild",name:"A"}, gap={type:"trainer"}, end={type:"gift"}
+  assert.equal(snapshot.megaCutoff(plan,[wild,wild,gap,gap,wild,end]),2)
+  assert.equal(snapshot.megaCutoff(plan,[wild,wild,gap,gap,{...wild,name:"B"},end]),5)
+  assert.equal(snapshot.megaCutoff(plan,[{...wild,special:true},{...wild,roamer:true},end]),0)
+  assert.equal(snapshot.megaCutoff(plan,[gap,wild]),0)
+  const spot=snapshot.currentMegaPlan(mapSave,"galladite",noon)
+  assert.equal(snapshot.megaCutoff(spot,[gap,end,...Array(20).fill(wild)]),16)
+})
+
+test("周二同一期多首领可选，前置与异色分别计算保底", () => {
+  assert.deepEqual(snapshot.tuesdayBosses(71502),[71501,71502])
+  assert.deepEqual(snapshot.tuesdayBosses(73821),[73821,73831,73841])
+  assert.deepEqual(snapshot.tuesdayBosses(0),[])
+  const prog = rec=>snapshot.resolveTuesdayRaidBossStatus({elite:{71502:rec},owns:()=>true},71502).progText
+  assert.match(prog({mc:{tries:249}}),/（1%）/)
+  assert.match(prog({mc:{tries:250}}),/（1.1%）/)
+  assert.match(prog({t:5,mc:{caught:true},cx:{tries:251}}),/异色捕获（1.2%）/)
+})
+
+test("世界首领属性加成只作用于伤害，双属性不叠加，配队不再显示策略按钮", () => {
+  const run = types=>mods.side_modes.simulateWorldBossFromRequest(gd,{team:[{id:6,level:100,rank:5}],bonus_types:types}).teams[0]
+  const raw=run([]), boosted=run(["fire","flying"])
+  assert.equal(raw.durationS,boosted.durationS)
+  assert.equal(boosted.mons[0].wbMult,1.5)
+  assert.ok(Math.abs(boosted.expectedDamage-raw.expectedDamage*1.5)<=1.25)
+  assert.equal(raw.expectedDamage,run(["grass"]).expectedDamage)
+  assert.ok(!script.includes("data-strat-opt"))
+})
+
+test("0.6.40 体力和异常状态影响威力，解除状态的招式在结算时加倍", () => {
+  const power=new Function("StatusKind",between("function statusStatMult(","function isHardCc(")+
+    between("function battlePower(","function calcDamageCn(")+"return battlePower")({BURN:1})
+  const att={hp:25,maxHp:100},def={hp:50,maxHp:100,status:3}
+  const calc=(key,choose=false)=>power(gd.moves.find(m=>m.key===key),100,att,def,0,gd.cfg,choose)
+  assert.equal(calc("water-spout"),25)
+  assert.equal(calc("crush-grip"),50)
+  assert.equal(calc("brine"),200)
+  def.hp++
+  assert.equal(calc("brine"),100)
+  assert.equal(calc("wake-up-slap",true),100)
+  assert.equal(calc("wake-up-slap"),200)
+  assert.equal(calc("hex"),200)
+  assert.equal(calc("venoshock"),100)
+  assert.equal(gd.getSpecies(289).stats.atk,100)
 })
