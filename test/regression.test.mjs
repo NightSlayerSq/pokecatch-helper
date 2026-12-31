@@ -406,7 +406,7 @@ test("0.6.41 普通闪光传说按下一次捕获判定起算，序号前进、�
   const predict=snapshot.predictShinyLegend
   assert.deepEqual(predict(S),{count:0,next:34,remaining:34})
   S.bossN=32
-  assert.match(snapshot.shinyLegendHint(predict(S)),/第 2 次命中.*垫 1 次/)
+  assert.match(snapshot.shinyLegendHint(predict(S)),/垫 1 次/)
   S.bossN=33
   assert.equal(predict(S).remaining,1)
   assert.match(snapshot.shinyLegendHint(predict(S)),/先停团体战/)
@@ -423,20 +423,58 @@ test("0.6.41 普通闪光传说按下一次捕获判定起算，序号前进、�
   assert.equal(predict(null),null)
 })
 
-test("团体战场次和保底不改变闪传预测，周二超级战不显示普通 1% 倒数",()=>{
+test("只有打开偷偷看时才计算闪传倒数，团体战保底和循环场次不影响结果",()=>{
   const S={...mapSave,trainer:{since:123,id:345},bossN:32,adv:{chapter:0,unlocked:101,event:{raid:true,loops:149}}}
-  const env=()=>snapshot.computeSnapshot(S,noon,{needHud:false,needCasino:false}).env
-  assert.equal(env().trackBoss,true)
-  assert.equal(env().shinyLegend.remaining,2)
-  S.adv.event.loops=150
-  assert.equal(env().shinyLegend.remaining,2)
-  delete S.adv.event
-  S.adv.zone={id:717,chroma:1}
-  assert.equal(env().trackBoss,true)
-  S.adv.zone={id:71502,chroma:1}
-  assert.equal(env().trackBoss,false)
-  S.adv.zone={id:717}
-  assert.equal(env().trackBoss,false)
+  const view=(hudSection,needHud=true)=>snapshot.computeSnapshot(S,noon,{needHud,needCasino:false,hudSection})
+  for(const tab of ["tab-cond","tab-mega","tab-switches","none"]){
+    const data=view(tab)
+    assert.equal(data.shinyLegend,null)
+    assert.ok(!("shinyLegend" in data.env))
+  }
+  assert.equal(view("tab-peek",false).shinyLegend,null)
+  assert.equal(view("tab-peek").shinyLegend.remaining,2)
+  S.adv.event.loops++
+  assert.equal(view("tab-peek").shinyLegend.remaining,2)
+  S.bossN++
+  assert.equal(view("tab-peek").shinyLegend.remaining,1)
+  assert.ok(!/data-pkc-catch-hint|pkc-boss-pred|闪传 ·/.test(script))
+})
+
+function inTimezone(zone,run){
+  const old=process.env.TZ
+  try{process.env.TZ=zone;run()}
+  finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old}
+}
+
+test("事件页按电脑时区显示同一个开放窗口，不改巴黎和 UTC 轮换规则",()=>{
+  const now=Date.parse("2026-12-23T22:00:00Z")
+  for(const [zone,offset,span,weekly,world,christmas] of [
+    ["America/Los_Angeles","UTC-08:00","周一 15:00–周二 15:00","周日 16:00","周五 09:00","12-05–12-24 每日 15:00"],
+    ["Asia/Shanghai","UTC+08:00","周二 07:00–周三 07:00","周一 08:00","周六 01:00","12-06–12-25 每日 07:00"],
+    ["Asia/Kathmandu","UTC+05:45","周二 04:45–周三 04:45","周一 05:45","周五 22:45","12-06–12-25 每日 04:45"]
+  ])inTimezone(zone,()=>{
+    const data=snapshot.computeSnapshot(mapSave,now,{hudSection:"tab-cond",needCasino:false})
+    assert.ok(data.timeZoneLabel.includes(offset))
+    const cond=k=>data.condRows.find(r=>r.key===k).cond
+    assert.ok(cond("mega:tuesday-raid").includes(span))
+    assert.ok(cond("386").includes(weekly))
+    assert.ok(cond("493").includes(world))
+    assert.ok(cond("event:noel").includes(christmas))
+    const window=snapshot.resolveTuesdayRaidSchedule(now,null).windows[0]
+    assert.equal(window.start,Date.parse("2026-12-28T23:00:00Z"))
+    assert.equal(window.end,Date.parse("2026-12-29T23:00:00Z"))
+  })
+})
+
+test("事件跨日、午夜和夏令时切换按起止两端各自的偏移显示",()=>{
+  inTimezone("America/Los_Angeles",()=>{
+    const line=(start,end,now=0)=>snapshot.formatWindowLine({start:Date.parse(start),end:Date.parse(end)},now).text
+    assert.equal(line("2026-12-30T07:00Z","2026-12-30T08:00Z"),"12-29 23:00–24:00")
+    assert.equal(line("2026-12-30T07:00Z","2026-12-30T09:00Z"),"12-29 23:00–12-30 01:00")
+    assert.equal(line("2026-03-08T09:30Z","2026-03-08T10:30Z"),"03-08 01:30 UTC-08:00–03:30 UTC-07:00")
+    assert.equal(line("2026-11-01T08:30Z","2026-11-01T09:30Z"),"11-01 01:30 UTC-07:00–01:30 UTC-08:00")
+    assert.equal(line("2026-07-06T21:00Z","2026-07-06T22:00Z",Date.parse("2026-07-06T21:30Z")),"进行中 · 至 15:00")
+  })
 })
 
 test("六格异色团体战只选择两只自有成员，兼容无点击记录的分栏弹窗",()=>{
