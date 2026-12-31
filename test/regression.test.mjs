@@ -79,7 +79,7 @@ function stage(lzTier, lzChroma) {
 }
 
 test("伊裴尔塔尔普通、精英 V 和异色战分别取值，异色按精英 V 计算等级和阶位", () => {
-  for (const [tier, shiny, power, hp] of [[0,false,0.443,5.542],[5,false,1.533,2.1627],[5,true,1.28772,1.8058545]]) {
+  for (const [tier, shiny, power, hp] of [[0,false,0.443,5.542],[5,false,1.462,2.1627],[5,true,1.168138,1.8058545]]) {
     const [battle] = stage(tier, shiny).battles
     const pb = sim.prepareBattle(gd, data.parseBattleSpec(gd, battle))
     assert.equal(battle.is_night, true)
@@ -248,6 +248,9 @@ function genesect(strategy,more=[]){
 }
 
 test("盖诺赛克特深度搜索在两种策略下共用终选，精简禁招的胜率有单独标记",()=>{
+  // 固定反馈发生时的 0.6.40 首领参数，0.6.41 降低威力后这支队伍不再触发精简。
+  const gd=data.loadGameData(structuredClone(pack))
+  gd.legendZones.get(649).eliteTierOverrides.get(5).power=1.779
   const {recommendReq:req,liveBansByUid}=genesect("stable")
   const a=mods.teambuilder.recommendFromRequest(gd,req)
   const b=mods.teambuilder.recommendFromRequest(gd,genesect("speed").recommendReq)
@@ -395,4 +398,58 @@ test("0.6.40 体力和异常状态影响威力，解除状态的招式在结算�
   assert.equal(calc("hex"),200)
   assert.equal(calc("venoshock"),100)
   assert.equal(gd.getSpecies(289).stats.atk,100)
+})
+
+test("0.6.41 普通闪光传说按下一次捕获判定起算，序号前进、回退和切号均重新校验",()=>{
+  // 用游戏 0.6.41 的 Game.fixedRoll 和 Adventure.tryCapture 核对的虚构存档。
+  const S={trainer:{since:123,id:345}}
+  const predict=snapshot.predictShinyLegend
+  assert.deepEqual(predict(S),{count:0,next:34,remaining:34})
+  S.bossN=32
+  assert.match(snapshot.shinyLegendHint(predict(S)),/第 2 次命中.*垫 1 次/)
+  S.bossN=33
+  assert.equal(predict(S).remaining,1)
+  assert.match(snapshot.shinyLegendHint(predict(S)),/先停团体战/)
+  S.bossN=34
+  assert.deepEqual(predict(S),{count:34,next:219,remaining:185})
+  S.bossN=0
+  assert.equal(predict(S).next,34)
+  S.trainer.id="00345"
+  assert.equal(predict(S).next,69)
+  S.bossN=222
+  assert.equal(predict(S).next,250)
+  for(const bossN of [-1,2.5,NaN,Infinity,"bad"])assert.equal(predict({...S,bossN}),null)
+  assert.equal(predict({trainer:{}}),null)
+  assert.equal(predict(null),null)
+})
+
+test("团体战场次和保底不改变闪传预测，周二超级战不显示普通 1% 倒数",()=>{
+  const S={...mapSave,trainer:{since:123,id:345},bossN:32,adv:{chapter:0,unlocked:101,event:{raid:true,loops:149}}}
+  const env=()=>snapshot.computeSnapshot(S,noon,{needHud:false,needCasino:false}).env
+  assert.equal(env().trackBoss,true)
+  assert.equal(env().shinyLegend.remaining,2)
+  S.adv.event.loops=150
+  assert.equal(env().shinyLegend.remaining,2)
+  delete S.adv.event
+  S.adv.zone={id:717,chroma:1}
+  assert.equal(env().trackBoss,true)
+  S.adv.zone={id:71502,chroma:1}
+  assert.equal(env().trackBoss,false)
+  S.adv.zone={id:717}
+  assert.equal(env().trackBoss,false)
+})
+
+test("六格异色团体战只选择两只自有成员，兼容无点击记录的分栏弹窗",()=>{
+  const head={nowMs:7,teamSlotCount:6,headImgSrc:"assets/pokemon/3.png?i=2012",isSplitRaid:true,activeRaidRegion:"kanto"}
+  for(const trigger of [null,{kind:"raid",reg:"kanto",subMode:"shiny",at:6}]){
+    const spec=core.detectEvtContextFromTrigger(trigger,head,save,catalog)
+    assert.equal(spec.mode,"raid")
+    assert.equal(spec.bossId,3)
+    assert.equal(spec.subMode,"shiny")
+    const req=core.buildStageRequest(catalog,gd,save,spec)
+    assert.equal(req.teamSize,2)
+    assert.equal(req.recommendReq.mode,"recommend_raid")
+  }
+  assert.equal(core.detectEvtContextFromTrigger({kind:"non_combat",at:6},head,save,catalog).reason,"non_combat_picker")
+  assert.equal(gd.legendZones.get(649).eliteTierOverrides.get(5).power,1.678)
 })
