@@ -357,14 +357,27 @@ test("周二同一期多首领可选，前置与异色分别计算保底", () =>
   assert.match(prog({t:5,mc:{caught:true},cx:{tries:251}}),/异色捕获（1.2%）/)
 })
 
-test("世界首领属性加成只作用于伤害，双属性不叠加，配队不再显示策略按钮", () => {
+test("世界首领属性加成只作用于伤害，双属性不叠加", () => {
   const run = types=>mods.side_modes.simulateWorldBossFromRequest(gd,{team:[{id:6,level:100,rank:5}],bonus_types:types}).teams[0]
   const raw=run([]), boosted=run(["fire","flying"])
   assert.equal(raw.durationS,boosted.durationS)
   assert.equal(boosted.mons[0].wbMult,1.5)
   assert.ok(Math.abs(boosted.expectedDamage-raw.expectedDamage*1.5)<=1.25)
   assert.equal(raw.expectedDamage,run(["grass"]).expectedDamage)
-  assert.ok(!script.includes("data-strat-opt"))
+})
+
+test("推荐配队保留稳定和速杀按钮，仅移除左侧策略标签", () => {
+  const render = new Function(between("function buildStrategyControlHtml(", "function getActiveSpecForKind(") +
+    "return buildStrategyControlHtml")()
+  for (const [kind, id] of [["screen","story"], ["evt","evt"], ["tower","tower"]]) {
+    const html = render("pkc-tr-"+id)
+    assert.match(html, /data-strat-opt="stable" aria-pressed="true"[^>]*>稳定<\/button>/)
+    assert.match(html, /data-strat-opt="speed" aria-pressed="false"[^>]*>速杀<\/button>/)
+    assert.doesNotMatch(html, />策略</)
+    assert.ok(script.includes(`\${buildStrategyControlHtml("pkc-tr-${id}"`))
+    assert.ok(script.includes(`bindStrategyHandlers("${kind}",panel)`))
+    assert.ok(script.includes(`syncStrategyControl("${kind}",panel,`))
+  }
 })
 
 test("0.6.40 体力和异常状态影响威力，解除状态的招式在结算时加倍", () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.2.0
+// @version      3.2.1
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -20427,7 +20427,7 @@ return`${depth==="deep"?"deep":"standard"}${prepFlag}::${strategy}::${unequipFla
 }
 function buildRaidBorrowControlHtml(idPrefix,hiddenAttr=""){return`<div class="pkc-tr-strategy" id="${idPrefix}-raid-borrow" role="group" aria-label="好友助战借用策略"${hiddenAttr?` ${hiddenAttr}`:""}>
                 <span class="pkc-tr-strat-label">好友助战</span>
-                <button type="button" class="pkc-tr-strat-opt is-on" data-raid-borrow="smart" aria-pressed="true" title="自有胜率 ≥98% 时不借好友，胜率不足时按需补借">智能省额</button>
+                <button type="button" class="pkc-tr-strat-opt is-on" data-raid-borrow="smart" aria-pressed="true" title="稳定模式下自有胜率 ≥98% 时不借好友以省每日额度；胜率不足或切速杀时按需补借最少数量好友">智能省额</button>
                 <button type="button" class="pkc-tr-strat-opt" data-raid-borrow="max" aria-pressed="false" title="直接联合寻优 2 自有 + 至多 4 好友助战（开战后消耗当日外借额度）">尽数借用</button>
                 <button type="button" class="pkc-tr-strat-opt" data-raid-borrow="off" aria-pressed="false" title="不自动借用好友宝可梦；若已在上方队伍栏手动选入好友助战，将保留该助战并为其推荐 2 只自有搭档">不借好友</button>
             </div>`
@@ -20546,6 +20546,13 @@ slotState.strategy="stable"
 slotState.stageKey=nextKey
 slotState.cache?.clear?.()
 }
+function buildStrategyControlHtml(idPrefix,hiddenAttr=""){return`<div class="pkc-tr-strategy" id="${idPrefix}-strategy" role="group" aria-label="配队策略"${hiddenAttr?` ${hiddenAttr}`:""}>
+                <button type="button" class="pkc-tr-strat-opt is-on" data-strat-opt="stable" aria-pressed="true" title="以最高胜率与稳健通关为目标（默认）">稳定</button>
+                <span class="pkc-tr-strat-wrap" data-strat-wrap="speed" title="在保证高胜率的前提下优先压低通关回合数">
+                    <button type="button" class="pkc-tr-strat-opt" data-strat-opt="speed" aria-pressed="false">速杀</button>
+                </span>
+            </div>`
+}
 function getActiveSpecForKind(kind){if(kind==="evt")return currentEvtSpec
 if(kind==="tower")return selectedTowerSpec
 return selectedStorySpec
@@ -20553,6 +20560,55 @@ return selectedStorySpec
 function getSearchDepthForKind(kind){if(kind==="evt")return evtSearchDepth
 if(kind==="tower")return towerSearchDepth
 return screenSearchDepth
+}
+function syncStrategyControl(kind,panel,spec){if(!panel)return
+const idPrefix=kind==="evt"?"pkc-tr-evt":kind==="tower"?"pkc-tr-tower":"pkc-tr-story"
+const strategyBox=panel.querySelector(`#${idPrefix}-strategy`)
+if(!strategyBox)return
+const slotState=stateMap[kind]
+const hidden=kind==="evt"?!spec||spec.mode==="unsupported_11c":kind==="tower"?towerCollapsed:screenCollapsed
+strategyBox.hidden=hidden
+const supportsSpeedFarm=core.stageSupportsSpeedFarm(spec?.mode)
+const strategyState=core.evaluateSpeedStrategyState({supportsSpeedFarm
+})
+if(!strategyState.allowed&&slotState.strategy==="speed"){slotState.strategy="stable"
+}
+const stableButton=strategyBox.querySelector('[data-strat-opt="stable"]')
+const speedButton=strategyBox.querySelector('[data-strat-opt="speed"]')
+const speedWrap=strategyBox.querySelector('[data-strat-wrap="speed"]')
+const effectiveStrategy=strategyState.allowed&&slotState.strategy==="speed"?"speed":"stable"
+if(stableButton){stableButton.classList.toggle("is-on",effectiveStrategy==="stable")
+stableButton.setAttribute("aria-pressed",String(effectiveStrategy==="stable"))
+}
+if(speedButton){speedButton.disabled=!strategyState.allowed
+speedButton.classList.toggle("is-on",effectiveStrategy==="speed")
+speedButton.setAttribute("aria-pressed",String(effectiveStrategy==="speed"))
+}
+if(speedWrap){speedWrap.classList.toggle("is-disabled",!strategyState.allowed)
+speedWrap.title=strategyState.allowed&&slotState.stageReq?.recommendReq?.search?.shared_finalists?"在模拟胜率 ≥95% 且无拖平的候选队中选回合最少的队伍，未找到更快的达标队伍时沿用稳定队":strategyState.reason
+}
+}
+function bindStrategyHandlers(kind,panel){const idPrefix=kind==="evt"?"pkc-tr-evt":kind==="tower"?"pkc-tr-tower":"pkc-tr-story"
+const strategyBox=panel?.querySelector(`#${idPrefix}-strategy`)
+if(!strategyBox)return
+strategyBox.addEventListener("click",event=>{const optionButton=event.target?.closest?.("[data-strat-opt]")
+if(!optionButton||optionButton.disabled)return
+const slotState=stateMap[kind]
+const activeSpec=getActiveSpecForKind(kind)
+if(!activeSpec||activeSpec.mode==="unsupported_11c")return
+const nextStrategy=optionButton.dataset.stratOpt==="speed"?"speed":"stable"
+if(nextStrategy==="speed"){const strategyState=core.evaluateSpeedStrategyState({supportsSpeedFarm:core.stageSupportsSpeedFarm(activeSpec.mode)
+})
+if(!strategyState.allowed){syncStrategyControl(kind,panel,activeSpec)
+return
+}
+}
+if(nextStrategy===slotState.strategy)return
+slotState.strategy=nextStrategy
+syncStrategyControl(kind,panel,activeSpec)
+markPanelSettingsChanged(kind)
+renderPanel(kind)
+})
 }
 const stateMap={screen:makeSlotState(),evt:makeSlotState(),tower:makeSlotState()
 }
@@ -21958,6 +22014,7 @@ panel.innerHTML=`
                         <button type="button" class="pkc-tr-btn" data-mz-go="1" title="为周二超级团体战的第一级（普通捕获 / I 阶）配队">团体战 第一级</button>
                         <button type="button" class="pkc-tr-btn" data-mz-go="6" title="为周二超级团体战的✦异色档配队">团体战 ✦异色</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索" hidden>当前搜索模式：标准搜索</button>
+                        ${buildStrategyControlHtml("pkc-tr-story","hidden")}
                         ${buildGrowthControlsHtml("pkc-tr-story","hidden")}
                         <label class="pkc-tr-chk" data-tr-lent-wrap hidden title="把好友借出的宝可梦算进推荐和胜率（每队最多 1 只）。按现在能借到的算，周二当天可能有变化"><input type="checkbox" data-tr-lent>允许借用好友<span data-lent-count></span></label>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-story-run" hidden>重新配队</button>
@@ -21977,6 +22034,7 @@ const runButton=panel.querySelector("#pkc-tr-story-run")
 const foldButton=panel.querySelector("#pkc-tr-story-fold")
 populateStorySelect(selectElement)
 syncDepthBtn(depthButton,screenSearchDepth)
+bindStrategyHandlers("screen",panel)
 bindGrowthHandlers("screen",panel)
 lastScreenRenderSig=""
 selectElement.addEventListener("change",()=>{megaPickOpen=false
@@ -22060,6 +22118,7 @@ panel.innerHTML=`
                     <div class="pkc-tr-ctrl">
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-evt-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索">当前搜索模式：标准搜索</button>
                         ${buildRaidBorrowControlHtml("pkc-tr-evt","hidden")}
+                        ${buildStrategyControlHtml("pkc-tr-evt")}
                         ${buildGrowthControlsHtml("pkc-tr-evt")}
                         <label class="pkc-tr-chk" data-tr-lent-wrap title="把好友借出的宝可梦算进推荐和胜率（传说区域、传说精英、精英联盟、周二超级团体战、地下，每队最多 1 只）。异色团体战请用「好友助战」按钮"><input type="checkbox" data-tr-lent>允许借用好友<span data-lent-count></span></label>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-evt-run">重新配队</button>
@@ -22081,6 +22140,7 @@ const runButton=panel.querySelector("#pkc-tr-evt-run")
 const foldButton=panel.querySelector("#pkc-tr-evt-fold")
 syncDepthBtn(depthButton,evtSearchDepth)
 bindRaidBorrowHandlers(panel)
+bindStrategyHandlers("evt",panel)
 bindGrowthHandlers("evt",panel)
 tierSelect.addEventListener("change",()=>{if(currentEvtSpec?.mode==="league_elite"){currentEvtSpec={...currentEvtSpec,tier:Math.max(1,Math.min(5,Number(tierSelect.value)||1))}
 prepareStagePreview("evt",currentEvtSpec)
@@ -22218,6 +22278,7 @@ panel.innerHTML=`
                     </div>
                     <div class="pkc-tr-ctrl">
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-tower-depth" aria-pressed="false" title="点击切换标准搜索 / 深度搜索" hidden>当前搜索模式：标准搜索</button>
+                        ${buildStrategyControlHtml("pkc-tr-tower","hidden")}
                         ${buildGrowthControlsHtml("pkc-tr-tower","hidden")}
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-tower-run" hidden>重新配队</button>
                         <button type="button" class="pkc-tr-btn" id="pkc-tr-tower-fold" aria-expanded="false">展开</button>
@@ -22230,6 +22291,7 @@ const depthButton=panel.querySelector("#pkc-tr-tower-depth")
 const runButton=panel.querySelector("#pkc-tr-tower-run")
 const foldButton=panel.querySelector("#pkc-tr-tower-fold")
 syncDepthBtn(depthButton,towerSearchDepth)
+bindStrategyHandlers("tower",panel)
 bindGrowthHandlers("tower",panel)
 lastTowerRenderSig=""
 depthButton.addEventListener("click",()=>{setUnifiedSearchDepth(towerSearchDepth==="standard"?"deep":"standard","tower")
@@ -22887,6 +22949,7 @@ if(tierSelect)tierSelect.hidden=true
 if(runButton)runButton.hidden=true
 if(depthButton)depthButton.hidden=true
 syncRaidBorrowControl(panel,null)
+syncStrategyControl("evt",panel,currentEvtSpec)
 syncGrowthControls("evt",panel,true)
 if(bodyElement)bodyElement.innerHTML=""
 return
@@ -22900,6 +22963,7 @@ syncRunActionBtn(runButton,slotState.loading,hasEvtResult,false)
 }
 if(depthButton)depthButton.hidden=isWorldBoss
 syncRaidBorrowControl(panel,currentEvtSpec)
+syncStrategyControl("evt",panel,currentEvtSpec)
 syncGrowthControls("evt",panel,false)
 if(tierSelect){const isLeagueElite=currentEvtSpec?.mode==="league_elite"
 tierSelect.hidden=!isLeagueElite
@@ -22911,6 +22975,7 @@ const depthButton=panel.querySelector("#pkc-tr-tower-depth")
 const runButton=panel.querySelector("#pkc-tr-tower-run")
 if(titleElement)titleElement.textContent=slotState.stageReq?.title||"对战塔接力推荐"
 if(depthButton)depthButton.hidden=towerCollapsed
+syncStrategyControl("tower",panel,selectedTowerSpec)
 syncGrowthControls("tower",panel,towerCollapsed)
 if(runButton){runButton.hidden=towerCollapsed
 syncRunActionBtn(runButton,slotState.loading,Boolean(slotState.result||slotState.prevSnapshot?.result),false)
@@ -22927,6 +22992,7 @@ if(syncButton){syncButton.hidden=screenCollapsed
 syncButton.classList.toggle("is-on",!userOverrodeStory)
 }
 if(depthButton)depthButton.hidden=screenCollapsed
+syncStrategyControl("screen",panel,selectedStorySpec)
 syncGrowthControls("screen",panel,screenCollapsed)
 if(runButton){runButton.hidden=screenCollapsed
 syncRunActionBtn(runButton,slotState.loading,Boolean(slotState.result||slotState.prevSnapshot?.result),false)
@@ -23012,7 +23078,11 @@ const simRuns=Number(topRec.sim?.runs)||0
 const errPct=simRuns>0&&winRate<1?196*Math.sqrt((winRate*(1 - winRate)) / simRuns):0
 const errHtml=errPct>=0.1?`<span title="按 ${simRuns} 场模拟估算的 95% 误差范围">±${errPct.toFixed(1)}</span>`:""
 const roundsText=Number(topRec.avg_rounds||0).toFixed(1)
-const metricsHtml=reqMode==="recommend_raid"?`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均 ${roundsText} 回合</span><span>${raidBotText}</span></div>`:`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均剩余 HP ${((topRec.avg_remaining_hp_pct||0)*100).toFixed(0)}%</span><span>平均 ${roundsText} 回合</span></div>`
+const speedStatus=slotState.result.speed_status
+const strategyBadge=slotState.stageReq?.strategy!=="speed"?"":speedStatus==="unqualified"
+?`<span>未找到胜率 ≥95% 且无拖平的速杀队，沿用稳定队</span>`
+:speedStatus==="same"?"<span>没有更快的达标队伍，沿用稳定队</span>":"<span><b>速杀</b></span>"
+const metricsHtml=reqMode==="recommend_raid"?`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均 ${roundsText} 回合</span>${strategyBadge}<span>${raidBotText}</span></div>`:`<div class="pkc-tr-metrics"><span>${winLabel} <b>${winPct}%</b></span>${errHtml}<span>平均剩余 HP ${((topRec.avg_remaining_hp_pct||0)*100).toFixed(0)}%</span><span>平均 ${roundsText} 回合</span>${strategyBadge}</div>`
 const lowWinHtml=winRate<core.LOW_WIN_RATE_THRESHOLD?`<div class="pkc-tr-msg is-warn">当前宝可梦池最高模拟胜率仅 ${winPct}%（低于 5%），下方附培养参考阵容。</div>`:""
 const emptyFriendsHtml=reqMode==="recommend_raid"&&slotState.stageReq?.modeMeta?.subMode==="shiny"&&slotState.stageReq?.modeMeta?.raidRegionDone&&slotState.stageReq?.modeMeta?.raidBorrowMode==="max"&&Number(slotState.stageReq?.modeMeta?.friendPoolCount)===0?`<div class="pkc-tr-msg">当前暂无可借用的好友宝可梦（未登录同步好友列表或今日外借额度已用尽），已按纯自有阵容推荐。</div>`:""
 const perMonStats=topRec.sim?.per_mon_stats||[]
@@ -33601,7 +33671,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.2.0 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.2.1 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>
