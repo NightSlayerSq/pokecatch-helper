@@ -491,3 +491,138 @@ test("六格异色团体战只选择两只自有成员，兼容无点击记录�
   assert.equal(core.detectEvtContextFromTrigger({kind:"non_combat",at:6},head,save,catalog).reason,"non_combat_picker")
   assert.equal(gd.legendZones.get(649).eliteTierOverrides.get(5).power,1.678)
 })
+
+test("0.6.421 地下第 250 层独立掉落档位，守卫单独加权并有金币倍率",()=>{
+  const at=f=>side.simulateUndergroundFromRequest(gd,{...ug,start_floor:f,max_floor:f,
+    arceus_unlocked:true,runs:30,skip_replay:true})
+  const wall=at(249),guard=at(250)
+  assert.equal(wall.avg_floor,249)
+  assert.equal(guard.avg_floor,250)
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} ≠ ${b}`)
+  const mult=1.3*1.2
+  close(wall.expected_loot.geode_mega,mult*2*.3/725.8)
+  close(guard.expected_loot.geode_mega,mult*2*(.45/725.95+.57/88.99))
+  close(guard.expected_loot.money,mult*(350+2000*(636.8/725.95+3*6.55/88.99)))
+  close(guard.expected_loot.shards,mult*(3+2*2*20/725.95))
+})
+
+test("资源目标按实际数量选层，好友加成只影响金币、碎片和道具",()=>{
+  const loot={money:4000,shards:20,geode_common:2,geode_mega:1,rare_candy:1}
+  for(const [objective,n] of [["money",4400],["shards",22],["geodes",3]]){
+    assert.equal(core.computeUndergroundTripValue(loot,null,{objective,lootBonus:.1,kalosUnlocked:true}),n)
+    const pick=core.selectOptimalUndergroundStartFloor([{startFloor:1,value:100,durationMin:85},
+      {startFloor:150,value:99,durationMin:45}],{objective})
+    assert.equal(pick.recommendedFloor,1)
+  }
+  assert.equal(core.ugStrategy("unknown"),"total_value")
+  assert.equal(core.ugObjective("max_depth"),"depth")
+})
+
+test("刷新会动到被忽略空槽，避开使用中、已见及本轮已抽主题，候选不足时按顺序放宽",()=>{
+  const roll={themes:"abcdef".split("").map(key=>({key})),busy:["c"],seen:{0:["d"]},queued:["e"]}
+  const probs=core.ugRollDistribution([{bay:0,themeKey:"a",ignored:true},{bay:1,themeKey:"b"}],roll)
+  assert.deepEqual({...probs[0]},{f:1})
+  assert.deepEqual({...probs[1]},{d:1})
+  const [fallback]=core.ugRollDistribution([{bay:0,themeKey:"a"}],
+    {...roll,seen:{0:["b","d","e","f"]}})
+  assert.deepEqual({...fallback},{b:.25,d:.25,e:.25,f:.25})
+  const rows=[0,1].map(bay=>({bay,base:{value:30,shards:30},choices:[{prob:1,value:45,shards:45}]}))
+  const first=core.ugRollSummary(rows,"shards",20)
+  assert.equal(first.delta,10)
+  assert.equal(first.worth,true)
+  assert.equal(core.ugRollSummary(rows,"shards",40).worth,false)
+})
+
+test("跨日刷新费重置，锁定队伍的同步与分批规划都按选定资源计算",async()=>{
+  const bay={bay:0,currentUids:ugTeam.map(m=>m.uid),themeKey:"industrial",themeTypes:ug.theme_types}
+  const request=(day,strategy)=>core.buildUndergroundPlannerRequest(catalog,
+    {under:{day,best:150,rr:2},adv:{unlocked:99},mons:ugTeam,dex},
+    {gd,strategy,idleBays:[bay],lockedBays:[0],nowMs:Date.parse("2027-01-02T12:00:00Z")})
+  assert.equal(request("2027-01-01","shards").roll.cost,20)
+  assert.equal(request("2027-01-02","money").roll.cost,60)
+  assert.equal(core.resolveUndergroundTheme(catalog,{under:{next:["industrial"]}},0,
+    {sceneTheme:"dark"}).themeKey,"dark")
+  const req=request("2027-01-02","geodes")
+  const sync=core.planUndergroundExpeditions(gd,structuredClone(req))
+  const asyncResult=await core.planUndergroundExpeditionsCo(gd,structuredClone(req))
+  assert.equal(sync.bays[0].status,"locked")
+  assert.equal(sync.strategy,"geodes")
+  assert.ok(sync.reroll.before>0&&sync.reroll.after>0)
+  assert.equal(sync.reroll.cost,60)
+  const b=sync.bays[0]
+  const e=b.advice.evaluations.find(t=>t.startFloor===b.advice.recommendedFloor)
+  assert.equal(sync.reroll.before,core.summarizeUndergroundExpectedLoot(e.expectedLoot).totalGeodes)
+  assert.deepEqual(asyncResult.reroll,sync.reroll)
+})
+
+const inventory=new Function(between("const PKC_INVENTORY=","const SAVE_BACKUP_MODULE=")+"return PKC_INVENTORY")()
+test("商店白名单保留神奇糖果、最大经验糖果、化石、树果和未知物品，数量或价格异常时停止",()=>{
+  const keys=["exp-candy-s","exp-candy-m","exp-candy-xl","rare-candy","exp-candy-big",
+    "helix-fossil","belue-berry","fire-stone","link-cable","exp-candy-new","everstone"]
+  const qty={max:"10",value:"2"}
+  const total={textContent:"+2 400 ₽"}
+  const root={querySelectorAll:()=>keys.map(id=>({dataset:{id},querySelector:key=>({
+    ".sh-qty":qty,".sh-name h4":{textContent:id},".sh-name small":{textContent:"每个 1,200 ₽"},".total":total
+  })[key]}))}
+  const list=k=>inventory.saleList(root,k)
+  assert.deepEqual(list("candy").map(x=>x.id),keys.slice(0,3))
+  assert.deepEqual(list("evolution").map(x=>x.id),["fire-stone","link-cable"])
+  assert.equal(list("candy")[0].n,10)
+  assert.equal(list("candy")[0].unit,1200)
+  qty.max="1"
+  assert.equal(list("candy"),null)
+  qty.max="10"
+  total.textContent="200 ₽"
+  assert.equal(list("evolution"),null)
+})
+
+test("新版地下主页与打开的选队弹窗同步出发层，关闭的弹窗不参与读写",()=>{
+  function control(value){
+    return {value,options:[{value:"1"},{value:"75"},{value:"150"}],changes:0,
+      dispatchEvent(event){assert.equal(event.type,"change");this.changes++}}
+  }
+  const main=control("150"),modal=control("75")
+  let open=true
+  const doc={querySelector:s=>s.startsWith("#ug-root ")?main:open&&s.includes("#evt-pick.open #evt-go")?modal:null}
+  const {read,change}=new Function("documentRef","targetWindow",
+    between("function ugFloorControl(","function syncEvtUgStartTip(")+
+    "return {read:ugFloorControl,change:setUgFloor}")(doc,{Event})
+  assert.equal(read(0),modal)
+  assert.ok(change(0,1))
+  assert.equal(main.value,"1")
+  assert.equal(modal.value,"1")
+  assert.equal(change(0,100),false)
+  open=false
+  assert.equal(read(0),main)
+  assert.ok(change(0,150))
+  assert.equal(modal.changes,1)
+  assert.equal(main.changes,2)
+})
+
+test("培育屋补异色后依次使用 5、15、30 分钟树果，蛋位满即停止",async()=>{
+  const order=[]
+  const stock={"belue-berry":10,"berry-oran":1,"berry-pecha":1,"berry-sitrus":4}
+  let eggs=0,reserve=2,minutes=0
+  const get=selector=>{
+    const id=selector.match(/data-berry="([^"]+)"/)?.[1]
+    if(!id)return selector==="#screen-pension.active"||(selector.includes(".next")&&eggs<2)
+    return {disabled:!stock[id]||(id==="belue-berry"&&reserve>=4),
+      querySelector:()=>({textContent:"×"+stock[id]}),
+      click(){
+        order.push(id)
+        stock[id]--
+        if(id==="belue-berry"){reserve++;return}
+        minutes+=({"berry-oran":5,"berry-pecha":15,"berry-sitrus":30})[id]
+        if(minutes>=20){eggs++;reserve--;minutes=0}
+      }}
+  }
+  const feed=new Function("get","doc",
+    between("const berries=[\"belue-berry\"","function saleList(")+
+    'let busy=false,cancel=false,penMsg="";const inPen=()=>true,blocked=()=>false,pen="#screen-pension.active",sync=()=>{},pause=async()=>{};'+
+    between("async function feed(){\nif(busy||!inPen()", "// document-start 时游戏")+
+    "return feed")(get,{querySelectorAll:()=>({length:eggs})})
+  await feed()
+  await feed()
+  assert.deepEqual(order,["belue-berry","belue-berry","berry-oran","berry-pecha","belue-berry","berry-sitrus"])
+  assert.equal(eggs,2)
+})
