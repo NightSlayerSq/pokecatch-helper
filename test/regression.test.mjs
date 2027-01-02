@@ -626,3 +626,83 @@ test("培育屋补异色后依次使用 5、15、30 分钟树果，蛋位满即�
   assert.deepEqual(order,["belue-berry","belue-berry","berry-oran","berry-pecha","belue-berry","berry-sitrus"])
   assert.equal(eggs,2)
 })
+
+test("道路超级路卡利欧固定异色，其他道路超级战保持普通模板",()=>{
+  for(const entry of catalog.mc){
+    const req=core.buildStageRequest(catalog,gd,{mons,adv:{unlocked:99},dex},
+      {mode:"mega_chapter",megaId:entry.m,stoneKey:entry.k}).recommendReq
+    assert.equal(Boolean(req.battles[0].enemies[0].shiny),entry.m===74481)
+  }
+})
+
+test("全天刷新按递增价格使用实有碎片，给后续高收益主题留钱",()=>{
+  const groups=[10,20,30,40].map(after=>[{name:"水淹",before:1,after,prob:1}])
+  const solve=(shards,objective="money")=>core.ugDayPolicy(groups,{shards,step:20},20,objective)
+  assert.equal(solve(19).cost,0)
+  assert.equal(solve(60).score,72)
+  assert.deepEqual(solve(60).actions.map(a=>a.names.length),[0,0,1,1])
+  assert.equal(solve(200).cost,200)
+  assert.equal(solve(200,"shards").cost,20)
+  const conditional=core.ugDayPolicy([[{name:"A",before:3,after:10,prob:.5},
+    {name:"B",before:17,after:10,prob:.5}],groups[0]],{shards:20,step:20},20,"geodes")
+  assert.equal(conditional.cost,20)
+  assert.equal(conditional.score,20)
+  assert.deepEqual(conditional.actions[0].names,[])
+})
+
+test("重置前允许最后一趟跨日，能多发一趟时会比较短路线",()=>{
+  const a={recommendedFloor:1,evaluations:[{startFloor:1,durationMin:160,value:10},
+    {startFloor:100,durationMin:60,value:8}]}
+  assert.equal(core.ugWindowPick(a,100,2).startFloor,100)
+  assert.equal(core.ugWindowPick(a,100,1).startFloor,1)
+  assert.equal(core.ugWindowPick(a,60,2).startFloor,1)
+})
+
+test("所有槽在途时也能排满全天，按最早回程接力，不重复队员和已用成员",async()=>{
+  const nowMs=Date.parse("2027-01-02T00:00:00Z")
+  const ids=[6,637,609,462,149,376,681,448,94,91,272,248,461,181,635,373,250,644,74451,71301,70031,71811,12,115,26,103,450,595,38,405,710,150]
+  const pool=ids.map((id,i)=>({uid:"d"+i,id,level:100,rank:5}))
+  const save={adv:{unlocked:99},mons:pool,dex,items:{"event-shard":150},
+    under:{day:"2027-01-02",sent:0,extra:2,best:25,rr:1,used:{d0:1},
+      next:{0:"industrial",1:"flooded"},slots:[0,1,2].map(bay=>({bay,
+        theme:"dark",mons:[pool[1]],end:nowMs+(3-bay)*60000}))}}
+  const opts={gd,strategy:"geodes",idleBays:[],ignoredBays:[2],nowMs}
+  const req=core.buildUndergroundPlannerRequest(catalog,save,opts)
+  const plan=core.planUndergroundExpeditions(gd,structuredClone(req)).dayPlan
+  assert.deepEqual((await core.planUndergroundExpeditionsCo(gd,structuredClone(req))).dayPlan,plan)
+  assert.equal(plan.steps.length,10)
+  assert.equal(plan.steps[0].theme,"水淹")
+  assert.equal(plan.steps[1].theme,"工业")
+  assert.equal(plan.steps[2].theme,"")
+  assert.ok(plan.cost<=150)
+  const idsUsed=new Set(["d0","d1"])
+  const end=save.under.slots.map(s=>s.end)
+  for(const s of plan.steps){
+    assert.ok(s.start>=end[s.bay]&&s.start<plan.end&&s.bay!==2)
+    end[s.bay]=s.end
+    for(const m of s.team){
+      assert.ok(!idsUsed.has(m.uid))
+      idsUsed.add(m.uid)
+    }
+  }
+  assert.equal(idsUsed.size,32)
+  for(const s of save.under.slots)s.end=plan.end
+  const late=core.buildUndergroundPlannerRequest(catalog,save,opts)
+  assert.equal(core.planUndergroundExpeditions(gd,late).dayPlan.steps.length,0)
+  for(const [date,hour] of [["2027-03-28",22],["2027-10-31",23]]){
+    const r=core.buildUndergroundPlannerRequest(catalog,save,{...opts,nowMs:Date.parse(date+"T00:00:00Z")})
+    assert.equal(r.day.end,Date.parse(date+"T"+hour+":00:00Z"))
+  }
+})
+
+test("最后两只自有成员可搭配一位好友，不预支将来掉落的碎片",async()=>{
+  const req=core.buildUndergroundPlannerRequest(catalog,
+    {under:{sent:7},adv:{unlocked:99,badges:["Maître Sinnoh","Maître"]},mons:ugTeam.slice(0,2),dex},
+    {gd,strategy:"money",idleBays:[{bay:0,themeKey:"industrial",themeTypes:ug.theme_types}],
+     includeFriendLent:true,friendOffers:[{...ugTeam[2],uid:"f:test:12",from:"test"}]})
+  const r=await core.planUndergroundExpeditionsCo(gd,structuredClone(req))
+  assert.equal(r.dayPlan.steps.length,1)
+  assert.equal(r.dayPlan.steps[0].team.filter(m=>m.is_lent).length,1)
+  assert.equal(r.dayPlan.cost,0)
+  assert.deepEqual(core.planUndergroundExpeditions(gd,req).dayPlan,r.dayPlan)
+})

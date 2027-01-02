@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.3.0
+// @version      3.4.0
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -16431,6 +16431,7 @@ const megaChapterEntry=(catalog.mc||[]).find(entry=>entry.m===megaId||entry.k===
 if(!megaChapterEntry)throw new Error(`Unknown mega_chapter megaId: ${megaId}`)
 region=megaChapterEntry.r||"kalos"
 battles=[expandSlimBattle(megaChapterEntry.b,100,{level_cap:100},region)]
+if(gameData?.megaChapters?.get(megaChapterEntry.k)?.shiny&&battles[0].enemies[0])battles[0].enemies[0].shiny=true
 title=`道路天气超级战 · ${megaChapterEntry.n}`
 }else{throw new Error(`Unsupported stage mode for Step 11B: ${mode}`)
 }
@@ -17060,6 +17061,7 @@ if(phys===candPhys)return false
 const sp=gameData.getSpecies(m.id)
 const key=sp?.isMega?"mega":sp?.singleGroup>0?sp.singleGroup:`${m.shiny?"s":"n"}:${m.id}`
 if(key===candKey)return false
+if(baseSpeciesId(m.id,gameData)===493&&baseSpeciesId(cand.id,gameData)===493)return false
 if((cand.id===643&&m.id===64602)||(cand.id===64602&&m.id===643)||(cand.id===644&&m.id===64601)||(cand.id===64601&&m.id===644)){return false
 }
 }
@@ -17433,6 +17435,186 @@ return result
 }
 // 按实际抽取顺序枚举一次换主题。无可选项时，从最后一组限制开始放宽。
 // 已忽略的空槽也会参与抽取，不能把每槽当成独立的十二选一。
+// 以巴黎的游戏日为界。夏令时切换日不能用固定的 24 小时推算。
+function ugDayWindow(now,quota,under,save,options,cfg){
+let lo=Math.floor(now/60000),hi=lo+26*60
+while(hi-lo>1){
+const mid=Math.floor((lo+hi)/2)
+if(parisDateKey(mid*60000)===quota.todayKey)lo=mid
+else hi=mid
+}
+const running=(under.slots||[]).filter(Boolean).map(s=>({
+bay:Number(s.bay??0),end:Number(s.end)||now,queued:under.next?.[s.bay??0]||"",theme:s.theme
+}))
+const balance=Number(options.shards??save.items?.["event-shard"]??0)
+return{now,end:hi*60000,running,shards:Number.isFinite(balance)?Math.max(0,Math.floor(balance)):0,step:cfg?.ugThemeReroll||20}
+}
+// 每一轮可保留或刷新。后续机会价值取决于当前是否花掉碎片，不能把各轮独立计费。
+// 当前所有空槽共同决策。未知主题按条件期望估算，刷新揭晓后重新规划。
+function ugDayPolicy(groups,day,price,objective){
+const memo=new Map()
+const costAt=k=>price+k*day.step
+function solve(i,k){
+if(i===groups.length)return{score:0,cost:0}
+const key=i+":"+k
+if(memo.has(key))return memo.get(key)
+const keep=solve(i+1,k),fee=costAt(k)
+const can=(k+1)*(price+fee)/2<=day.shards
+const next=can?solve(i+1,k+1):null
+const charge=objective==="shards"||objective==="value"?fee:0
+const result={score:0,cost:0,roll:[],prob:0,fee}
+for(const x of groups[i]){
+const gain=x.after-x.before-charge
+const refresh=can&&Number.isFinite(gain)&&gain+next.score-keep.score>Math.max(.01,x.before*.03)
+if(refresh){
+result.roll.push(x.name)
+result.prob+=x.prob
+}
+result.score+=x.prob*(refresh?x.after-charge+next.score:x.before+keep.score)
+result.cost+=x.prob*(refresh?fee+next.cost:keep.cost)
+}
+memo.set(key,result)
+return result
+}
+const start=solve(0,0)
+let reachable=new Set([0])
+const actions=groups.map((_,i)=>{
+const next=new Set(),options=[]
+const r=solve(i,Math.min(...reachable))
+for(const k of [...reachable].sort((a,b)=>a-b)){
+const branch=solve(i,k)
+if(branch.prob<1-1e-9)next.add(k)
+if(branch.roll.length){
+next.add(k+1)
+options.push({fee:branch.fee,names:branch.roll})
+}
+}
+reachable=next
+return{names:r.roll,price:r.fee,options}
+})
+return{actions,score:start.score,cost:start.cost}
+}
+function* ugDaySchedule(gd,req,bays,reroll){
+const day=req.day
+if(!day||!req.remainingRuns||!req.roll?.themes?.length||req.strategy==="max_depth")return null
+const themes=req.roll.themes,objective=ugObjective(req.strategy)
+const steps=[],groups=[],queue=[],used=new Set(),counts={...req.friendUsedCounts}
+const uid=m=>String(m.source_uid||m.uid).replace(/:unequip$/,"")
+const isGod=m=>baseSpeciesId(m.id,gd)===493
+let godUsed=!!req.godUsed
+function take(team){
+for(const m of team){
+used.add(uid(m))
+if(isGod(m))godUsed=true
+if(m.is_lent||uid(m).startsWith("f:")){
+const fid=extractLentFriendId(uid(m),m)
+if(fid)counts[fid]=(counts[fid]||0)+1
+}
+}
+}
+function append(bay,start,team,theme,ev,group){
+const end=start+Math.max(1,Math.ceil(ev.durationMin))*60000
+steps.push({bay,start,end,team,theme:theme?.name||"",floor:ev.startFloor,group,value:ev.value})
+queue.push({bay,start:end,previous:theme?.key})
+take(team)
+}
+for(const b of bays){
+if(!["locked","planned"].includes(b.status))continue
+const e=b.advice?.evaluations.find(x=>x.startFloor===b.advice.recommendedFloor)
+if(e)append(b.bay,day.now,b.team,{key:b.themeKey,name:b.themeNameZh},e,0)
+}
+const immediate=steps.length
+if(immediate)groups.push([{name:"当前",before:reroll?.before??steps.reduce((s,x)=>s+x.value,0),after:reroll?.after,prob:1}])
+for(const s of day.running){
+if(!req.ignoredBays.includes(s.bay))queue.push({bay:s.bay,start:Math.max(day.now,s.end),known:s.queued,previous:s.theme})
+}
+const byPower=(a,b)=>monPowerScore(gd,b)-monPowerScore(gd,a)
+const own=req.candidatePool.slice().sort(byPower)
+const friends=req.friendCandidates.slice().sort((a,b)=>b.loot_bonus-a.loot_bonus||byPower(a,b))
+const small={...req,roll:null,day:null,candidatePool:null,friendCandidates:null,liveBansByUid:null,idleBays:null}
+let reason="没有可规划的槽位"
+while(steps.length<req.remainingRuns&&queue.length){
+queue.sort((a,b)=>a.start-b.start||a.bay-b.bay)
+const slot=queue.shift()
+if(slot.start>=day.end){reason="下个空槽要等到重置后";break}
+const known=themes.find(t=>t.key===slot.known)
+const free=m=>!used.has(uid(m))&&!(godUsed&&isGod(m))
+const pool=own.filter(free),loans=friends.filter(m=>{
+const fid=extractLentFriendId(uid(m),m)
+return free(m)&&(!fid||(counts[fid]||0)<UG_FRIEND_DAILY_BORROW_MAX)
+})
+// 保留其他趟次的主力，按已知主题排序。未知时在不同主题上比较集中和分散战力两种方案。
+const left=req.remainingRuns-steps.length
+const reserve=Math.max(0,Math.min(left,Math.floor(pool.length/2),Math.floor((pool.length+loans.length)/3))-1)
+const ranked=known?rankUgPoolForTheme(gd,pool.slice(0,48),known.types,req.maxDex,false,req.candidateFloors.at(-1)):pool
+const order=[...ranked,...(known?pool.slice(48):[])]
+const teams=[]
+for(const offset of new Set([reserve+1,1])){
+const team=[]
+const add=m=>{
+if(team.length<3&&!(isGod(m)&&team.some(isGod))&&checkUgTeamApartOrDup(team,m,gd))team.push(m)
+}
+if(order.length)add(order[0])
+for(const m of order.slice(offset)){add(m);if(team.length>=2)break}
+if(team.length===2)for(const m of loans){add(m);if(team.length===3)break}
+for(const m of [...order.slice(offset),...order]){if(team.length===3)break;add(m)}
+if(ugTeamIsLegal(team,gd)&&!teams.some(t=>t.every((m,i)=>uid(m)===uid(team[i]))))teams.push(team)
+}
+if(!teams.length){reason="剩余可用成员无法组成合法三人队";break}
+const possibilities=themes.filter(t=>t.key!==slot.previous||t===known)
+if(!possibilities.length)possibilities.push(...themes)
+const sample=known?[known]:possibilities.filter((_,i)=>i%4===steps.length%4)
+let team=teams[0]
+if(teams.length>1&&sample.length){
+const results=yield teams.flatMap(t=>sample.map(th=>[t,th.types,small,5,objective]))
+const scores=teams.map((_,i)=>results.slice(i*sample.length,(i+1)*sample.length).reduce((s,r)=>s+r.evaluations.find(e=>e.startFloor===r.recommendedFloor).value,0))
+// 只有集中战力带来明显收益时才提前使用为下一队预留的主力。
+if(scores[1]>scores[0]*(reserve?1.15:1))team=teams[1]
+}
+const results=yield themes.map(th=>[team,th.types,small,th===known?32:req.searchDepth==="deep"?14:8,objective])
+const turns=Math.ceil(Math.min(left,Math.floor((pool.length+Math.min(loans.length,left))/3))/(1+queue.filter(q=>q.start<day.end).length))
+const table=results.map((r,i)=>({th:themes[i],ev:ugWindowPick(r,(day.end-slot.start)/60000,turns)}))
+const mean=(xs,fn)=>xs.reduce((s,x)=>s+fn(x),0)/xs.length
+const subset=table.filter(x=>known?x.th===known:possibilities.includes(x.th))
+const avg=k=>mean(subset,x=>x.ev[k])
+const votes=req.candidateFloors.map(f=>({f,count:subset.filter(x=>x.ev.startFloor===f).length}))
+const ev={startFloor:votes.sort((a,b)=>b.count-a.count)[0].f,durationMin:avg("durationMin"),value:avg("value")}
+const group=groups.length
+groups.push(subset.map(x=>{
+const alternatives=table.filter(y=>y!==x)
+return{name:x.th.name,before:x.ev.value,prob:1/subset.length,after:alternatives.length?mean(alternatives,y=>y.ev.value):null}
+}))
+append(slot.bay,slot.start,team,known,ev,group)
+}
+const policy=ugDayPolicy(groups,day,req.roll.cost,objective)
+for(const s of steps)s.action=policy.actions[s.group]
+return{steps,immediate,now:day.now,end:day.end,balance:day.shards,score:policy.score,cost:policy.cost,reason:steps.length<req.remainingRuns?reason:""}
+}
+// 在重置前最后一趟只需出发。较短路线能腾出下一趟时，比较剩余窗口内的总收益。
+function ugWindowPick(advice,minutes,trips){
+const best=advice.evaluations.find(x=>x.startFloor===advice.recommendedFloor)
+if(!best||trips<=1||minutes>=(trips-1)*Math.ceil(best.durationMin)+1)return best
+const estimate=e=>{
+const runs=Math.min(trips,1+Math.floor(Math.max(0,minutes-1)/Math.max(1,Math.ceil(e.durationMin))))
+return runs*e.value
+}
+return advice.evaluations.reduce((a,e)=>estimate(e)>estimate(a)?e:a,best)
+}
+function ugFitDay(req,bays){
+if(!req.day||req.strategy==="max_depth")return
+const ready=bays.filter(b=>b.advice&&b.team?.length===3)
+const available=req.candidatePool.length+ready.filter(b=>b.locked).length*3
+const trips=Math.min(req.remainingRuns,Math.floor((available+Math.min(req.friendCandidates.length,req.remainingRuns))/3))
+const busy=req.day.running.filter(s=>s.end<req.day.end&&!req.ignoredBays.includes(s.bay))
+const slots=ready.length+busy.length
+ready.forEach((b,i)=>{
+const e=ugWindowPick(b.advice,(req.day.end-req.day.now)/60000,Math.ceil((trips-i)/slots))
+if(!e||e.startFloor===b.advice.recommendedFloor)return
+b.value=e.value
+b.avgFloor=e.avgFloor
+b.advice={...b.advice,recommendedFloor:e.startFloor,durationMin:e.durationMin,durationText:formatUndergroundDurationZh(e.durationMin),summaryText:formatUndergroundStartAdviceZh(e.startFloor,e.durationMin)}
+})
+}
 function ugRollDistribution(bays,roll){
 const keys=roll.themes.map(t=>t.key)
 const old=bays.map(b=>b.themeKey)
@@ -17482,7 +17664,7 @@ return{before,after,cost,shardDelta,delta,picks,keep,worth:delta>Math.max(0.01,b
 }
 function ugRollTasks(req,bays){
 const roll=req.roll,objective=ugObjective(req.strategy)
-if(!roll?.themes?.length||!["money","geodes","shards"].includes(objective))return []
+if(!roll?.themes?.length||!["money","geodes","shards","value"].includes(objective))return []
 const weights=ugRollDistribution(bays,roll)
 if(!weights)return []
 const jobs=[]
@@ -17574,6 +17756,8 @@ for(const[usedUid,usedFlag]of Object.entries(flUsed)){if(!usedFlag||!String(used
 const fid=extractLentFriendId(usedUid,null)
 if(fid)baseFriendUsedCounts[fid]=(baseFriendUsedCounts[fid]||0) + 1
 }
+const godAlreadySent=[...ownMonByUid.values(),...(underground.slots||[]).flatMap(s=>s?.mons||[])].some(m=>unavailableSet.has(String(m.uid))&&baseSpeciesId(m.id,gameData)===493)
+let godUsed=godAlreadySent
 const idleBays=[]
 const lockedUsedUids=new Set()
 const runningLockedFriendCounts={...baseFriendUsedCounts}
@@ -17599,16 +17783,22 @@ if(fid)tentativeFriendAdds.push(fid)
 lockedTeam.push(makeSpec(mon,isLent))
 }
 }
-const validLocked=isLocked&&lockedTeam.length===3&&(!gameData||ugTeamIsLegal(lockedTeam,gameData))
-if(validLocked){for(const m of lockedTeam)lockedUsedUids.add(m.uid)
+const lockedGod=lockedTeam.some(m=>baseSpeciesId(m.id,gameData)===493)
+const validLocked=!(lockedGod&&godUsed)&&isLocked&&lockedTeam.length===3&&(!gameData||ugTeamIsLegal(lockedTeam,gameData))
+if(validLocked){if(lockedGod)godUsed=true
+for(const m of lockedTeam)lockedUsedUids.add(m.uid)
 for(const fid of tentativeFriendAdds)runningLockedFriendCounts[fid]=(runningLockedFriendCounts[fid]||0) + 1
 }
 idleBays.push({bay,themeKey:theme.themeKey,themeTypes:theme.themeTypes,themeNameZh,ignored:isIgnored,locked:validLocked,lockedRequested:isLocked,currentUids,...(validLocked?{lockedTeam}:{})
 })
 }
+
 const candidatePool=[]
 for(const[uid,mon]of ownMonByUid){if(unavailableSet.has(uid)||lockedUsedUids.has(uid))continue
-if(!isMonAllowedByLink(mon,saveState,"underground"))continue
+if(!isMonAllowedByLink(mon,saveState,"underground")||godUsed&&baseSpeciesId(mon.id,gameData)===493)continue
+if(baseSpeciesId(mon.id,gameData)===493){
+if(candidatePool.some(m=>baseSpeciesId(m.id,gameData)===493))continue
+}
 candidatePool.push(makeSpec(mon,false))
 }
 const friendCandidates=[]
@@ -17625,7 +17815,7 @@ const arceusUnlocked=isArceusUnlocked(saveState)
 const kalosUnlocked=isKalosUnlocked(saveState,catalog)
 const collectionNeeds=detectUndergroundCollectionNeeds(saveState,catalog,arceusUnlocked)
 const candidateFloors=getUnlockedUndergroundStartFloors(saveState)
-return{mode:"plan_underground",strategy,roll:ugRollRequest(underground,quota,catalog,gameData?.cfg),searchDepth,includeFriendLent:includeFriendLent&&sinnohDone,sinnohDone,remainingRuns:quota.remainingRuns,perDay:quota.perDay,sentToday:quota.sentToday,ignoredBays:[...ignoredBaySet].sort((a,b)=>a - b),idleBays,candidatePool,friendCandidates,friendUsedCounts:baseFriendUsedCounts,liveBansByUid,candidateFloors,maxDex:computePlayerMaxDex(saveState,catalog),isNight:false,kalosUnlocked,arceusUnlocked,hasUncollectedPlates:collectionNeeds.hasUncollectedPlates,uncollectedEvoSinnohRatio:collectionNeeds.uncollectedEvoSinnohRatio,uncollectedEvoCrossRatio:collectionNeeds.uncollectedEvoCrossRatio,regionXpMult,allyLevelCap,exclusionCounts:baseExcl.counts,seed:Math.trunc(Number(options.seed)||42)
+return{mode:"plan_underground",strategy,day:ugDayWindow(nowMs,quota,underground,saveState,options,gameData?.cfg),godUsed,roll:ugRollRequest(underground,quota,catalog,gameData?.cfg),searchDepth,includeFriendLent:includeFriendLent&&sinnohDone,sinnohDone,remainingRuns:quota.remainingRuns,perDay:quota.perDay,sentToday:quota.sentToday,ignoredBays:[...ignoredBaySet].sort((a,b)=>a - b),idleBays,candidatePool,friendCandidates,friendUsedCounts:baseFriendUsedCounts,liveBansByUid,candidateFloors,maxDex:computePlayerMaxDex(saveState,catalog),isNight:false,kalosUnlocked,arceusUnlocked,hasUncollectedPlates:collectionNeeds.hasUncollectedPlates,uncollectedEvoSinnohRatio:collectionNeeds.uncollectedEvoSinnohRatio,uncollectedEvoCrossRatio:collectionNeeds.uncollectedEvoCrossRatio,regionXpMult,allyLevelCap,exclusionCounts:baseExcl.counts,seed:Math.trunc(Number(options.seed)||42)
 }
 }
 function evalUgTeamAtFloors(gameData,team,themeTypes,ugPlanReq,runs,objective){const lootBonus=maxTeamLootBonus(team)
@@ -17816,12 +18006,21 @@ if(reservedCarryCount>0&&carrySeeds.length===pending.length){const otherSeeds=ne
 const filtered=poolForAssign.filter(m=>!otherSeeds.has(String(m.source_uid||m.uid)))
 if(filtered.length>=3)subPool=filtered
 }
-const ownScored=(await scoreOwnPoolForBayCo(gameData,subPool,bayInfo,ugPlanReq,objective,recRuns,adviceRuns))
+let ownScored=(await scoreOwnPoolForBayCo(gameData,subPool,bayInfo,ugPlanReq,objective,recRuns,adviceRuns))
+if(!ownScored&&subPool.length===2){
+const friend=availFriends.find(m=>ugTeamIsLegal([...subPool,m],gameData))
+if(friend){
+const team=[...subPool,friend]
+const advice=await evalUgTeamAtFloorsCo(gameData,team,bayInfo.themeTypes,ugPlanReq,adviceRuns,objective)
+const e=advice.evaluations.find(x=>x.startFloor===advice.recommendedFloor)
+ownScored={team,advice,value:e.value,avgFloor:e.avgFloor}
+}
+}
 if(!ownScored){bayResultsMap.set(bayInfo.bay,{bay:bayInfo.bay,themeKey:bayInfo.themeKey,themeNameZh:bayInfo.themeNameZh,themeTypes:bayInfo.themeTypes,locked:false,status:"skipped_no_mons",reason:"可用未占用宝可梦不足 3 只",team:[],advice:null,value:0,avgFloor:0,lootBonus:0,banAlert:null
 })
 continue
 }
-const fullScored=(await maybeInjectBestFriendMonCo(gameData,ownScored,availFriends,bayInfo,ugPlanReq,objective,swapRuns))
+const fullScored=subPool.length===2?ownScored:(await maybeInjectBestFriendMonCo(gameData,ownScored,availFriends,bayInfo,ugPlanReq,objective,swapRuns))
 for(const m of fullScored.team)usedSeedIds.add(String(m.source_uid||m.uid))
 dropFromWorking(fullScored.team)
 plannedEntries.push({bayInfo,...fullScored})
@@ -18002,6 +18201,7 @@ bayResultsMap.set(entry.bayInfo.bay,{bay:entry.bayInfo.bay,themeKey:entry.bayInf
 ugPlanReq._reservedCarryCount=reservedCarryCount
 }
 const orderedBays=ugPlanReq.idleBays.map(b=>bayResultsMap.get(b.bay)).filter(Boolean)
+ugFitDay(ugPlanReq,orderedBays)
 const totalExpectedValue=orderedBays.reduce((acc,b)=>acc + (b.status==="planned"||b.status==="locked"?Number(b.value)||0:0),0)
 const jobs=ugRollTasks(ugPlanReq,orderedBays)
 const choices=jobs.flatMap(j=>j.choices)
@@ -18011,8 +18211,18 @@ await planAhead(choices.map(c=>c.args))
 for(const c of choices)ugRollResult(c,await evalUgTeamAtFloorsCo(gameData,...c.args))
 }
 const reroll=jobs.length?ugRollSummary(jobs,objective,ugPlanReq.roll.cost):null
+emitProgress(97,"安排全天队伍、起始层与刷新时机")
+const agenda=ugDaySchedule(gameData,ugPlanReq,orderedBays,reroll)
+let part=agenda.next()
+while(!part.done){
+await planAhead(part.value)
+const batch=[]
+for(const args of part.value)batch.push(await evalUgTeamAtFloorsCo(gameData,...args))
+part=agenda.next(batch)
+}
+const dayPlan=part.value
 emitProgress(99,"地下通道规划完成")
-return{strategy,reroll,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:ugPlanReq.sentToday||0,reservedCarryCount:ugPlanReq._reservedCarryCount||0,totalExpectedValue,bays:orderedBays
+return{strategy,reroll,dayPlan,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:ugPlanReq.sentToday||0,reservedCarryCount:ugPlanReq._reservedCarryCount||0,totalExpectedValue,bays:orderedBays
 }
 }
 // 规划里互不影响的队伍评估，一次分给所有线程
@@ -18593,12 +18803,21 @@ if(reservedCarryCount>0&&carrySeeds.length===pending.length){const otherSeeds=ne
 const filtered=poolForAssign.filter(m=>!otherSeeds.has(String(m.source_uid||m.uid)))
 if(filtered.length>=3)subPool=filtered
 }
-const ownScored=scoreOwnPoolForBay(gameData,subPool,bayInfo,ugPlanReq,objective,recRuns,adviceRuns)
+let ownScored=scoreOwnPoolForBay(gameData,subPool,bayInfo,ugPlanReq,objective,recRuns,adviceRuns)
+if(!ownScored&&subPool.length===2){
+const friend=availFriends.find(m=>ugTeamIsLegal([...subPool,m],gameData))
+if(friend){
+const team=[...subPool,friend]
+const advice=evalUgTeamAtFloors(gameData,team,bayInfo.themeTypes,ugPlanReq,adviceRuns,objective)
+const e=advice.evaluations.find(x=>x.startFloor===advice.recommendedFloor)
+ownScored={team,advice,value:e.value,avgFloor:e.avgFloor}
+}
+}
 if(!ownScored){bayResultsMap.set(bayInfo.bay,{bay:bayInfo.bay,themeKey:bayInfo.themeKey,themeNameZh:bayInfo.themeNameZh,themeTypes:bayInfo.themeTypes,locked:false,status:"skipped_no_mons",reason:"可用未占用宝可梦不足 3 只",team:[],advice:null,value:0,avgFloor:0,lootBonus:0,banAlert:null
 })
 continue
 }
-const fullScored=maybeInjectBestFriendMon(gameData,ownScored,availFriends,bayInfo,ugPlanReq,objective,swapRuns)
+const fullScored=subPool.length===2?ownScored:maybeInjectBestFriendMon(gameData,ownScored,availFriends,bayInfo,ugPlanReq,objective,swapRuns)
 for(const m of fullScored.team)usedSeedIds.add(String(m.source_uid||m.uid))
 dropFromWorking(fullScored.team)
 plannedEntries.push({bayInfo,...fullScored})
@@ -18754,18 +18973,26 @@ bayResultsMap.set(entry.bayInfo.bay,{bay:entry.bayInfo.bay,themeKey:entry.bayInf
 ugPlanReq._reservedCarryCount=reservedCarryCount
 }
 const orderedBays=ugPlanReq.idleBays.map(b=>bayResultsMap.get(b.bay)).filter(Boolean)
+ugFitDay(ugPlanReq,orderedBays)
 const totalExpectedValue=orderedBays.reduce((acc,b)=>acc + (b.status==="planned"||b.status==="locked"?Number(b.value)||0:0),0)
 const jobs=ugRollTasks(ugPlanReq,orderedBays)
 const choices=jobs.flatMap(j=>j.choices)
 for(const c of choices)ugRollResult(c,evalUgTeamAtFloors(gameData,...c.args))
 const reroll=jobs.length?ugRollSummary(jobs,objective,ugPlanReq.roll.cost):null
+emitProgress(97,"安排全天队伍、起始层与刷新时机")
+const agenda=ugDaySchedule(gameData,ugPlanReq,orderedBays,reroll)
+let part=agenda.next()
+while(!part.done){
+part=agenda.next(part.value.map(args=>evalUgTeamAtFloors(gameData,...args)))
+}
+const dayPlan=part.value
 emitProgress(99,"地下通道规划完成")
-return{strategy,reroll,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:ugPlanReq.sentToday||0,reservedCarryCount:ugPlanReq._reservedCarryCount||0,totalExpectedValue,bays:orderedBays
+return{strategy,reroll,dayPlan,remainingRuns,perDay:ugPlanReq.perDay||remainingRuns,sentToday:ugPlanReq.sentToday||0,reservedCarryCount:ugPlanReq._reservedCarryCount||0,totalExpectedValue,bays:orderedBays
 }
 }
 return{
 maxTeamLootBonus,
-ugRollDistribution,ugRollSummary,
+ugRollDistribution,ugRollSummary,ugDayPolicy,ugWindowPick,
 UG_LABELS,ugStrategy,ugObjective,
 evalUgTeamAtFloors,
 planUndergroundExpeditionsCo,
@@ -19148,8 +19375,8 @@ let cachedPokemonNamesZh=null
 let appliedNamesRef=null
 let nextRequestId=1
 let cachedMainGameData=null
-const TURBO_ENGINE_ID="e330-06421"
-const TURBO_CODE_ID="c976f26a7b753"
+const TURBO_ENGINE_ID="e340-06421"
+const TURBO_CODE_ID="c57c8b602a85d"
 const pendingRequests=new Map()
 function readPokemonNamesZh(){if(cachedPokemonNamesZh)return cachedPokemonNamesZh
 const rawMap=targetWindow?.I18N_DATA?.["zh-Hans"]?.pokemon
@@ -19476,6 +19703,7 @@ const underground=plan||req.mode==="recommend_underground"
 const paired=req.mode==="recommend"&&req.search?.shared_finalists&&req.search.top_k===1&&!req.growth&&!req.search.avoid_teams?.length
 const dropLow=!paired&&!underground&&!req.growth&&strong>=60
 const text=JSON.stringify([payload.action,req,Boolean(payload.globalRecommendReq),payload.lowWinThreshold??null,plan?null:payload.liveBansByUid],(k,v)=>{
+if(plan&&k==="now")return Math.floor(v/60000)
 if(paired&&k==="speed_farm")return undefined
 if(paired&&k==="excluded_uids")return v
 if(k==="xp"&&!underground)return req.growth&&v?Math.floor(v / 20000):undefined
@@ -20353,7 +20581,7 @@ const auto=autoRun[kind]
 if(kind==="ug"){
 const root=documentRef.getElementById("ug-root")
 const saveState=readSave()
-if(!root||!saveState||!root.querySelector(".ug-bay.idle[data-bay]")||!(core.readUndergroundQuotaState(saveState).remainingRuns>0))return""
+if(!root||!saveState||!root.querySelector("[data-ug-bays]")||!(core.readUndergroundQuotaState(saveState).remainingRuns>0))return""
 return`${auto.visit}|${ugContextKey(root,saveState)}|${ugPlanState.settingsSeq||0}`
 }
 const spec=getActiveSpecForKind(kind)
@@ -21056,10 +21284,42 @@ out.push({uid,id:Math.trunc(+mon.id),level:Math.max(1,Math.min(100,Math.floor(+m
 }
 return out
 }
+function ugAvailableShards(root){
+const text=root?.querySelector("[data-ug-expbar] .ug-have b")?.textContent
+if(text&&/^[\d.,\s]+$/.test(text))return Number(text.replace(/\D/g,""))
+}
+function ugDayHtml(res,root){
+const d=res.dayPlan
+if(!d)return ""
+const fmt=n=>n.toLocaleString("zh-CN",{maximumFractionDigits:2})
+const clock=ms=>(new Date(ms).toDateString()===new Date(d.now).toDateString()?"":"次日 ")+new Date(ms).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false})
+const unit=res.strategy==="total_value"?"等值碎片":core.UG_LABELS[res.strategy]
+const button=root.querySelector("[data-ug-themes]")
+const disabled=!button||button.disabled||Number(button.querySelector("b")?.textContent.replace(/\D/g,""))!==res.reroll?.cost
+const rows=d.steps.map((s,i)=>{
+const a=s.action
+let action=""
+if(i===0||i>=d.immediate){
+
+action=a.names.length?"刷新一次，揭晓后重排":"保留主题"
+if(i===0&&d.immediate&&a.names.length&&disabled)action="暂不可刷新，请稍后重算"
+else if(a.names.length)action+="（"+a.price+" 碎片）"
+else if(a.price>d.balance)action="保留主题，碎片不足"
+if(i>=d.immediate){
+action=a.options.map(o=>o.fee+" 碎片时"+(s.theme?"":"遇到"+o.names.map(esc).join("、"))+"可刷新").join(" · ")||"保留主题"
+}
+if(i===0&&d.immediate>1)action="本批全部空槽 · "+action
+}
+const team=s.team.map(m=>esc(monName(m.id))+(m.shiny?"✦":"")+(m.is_lent?"（借）":"")).join("、")
+return '<div style="padding:7px 0;border-top:1px solid #8797b533;overflow-wrap:anywhere"><b>'+ (i+1)+' · '+clock(s.start)+' → '+clock(s.end)+'　槽 '+(s.bay+1)+' · '+esc(s.theme||"主题待定")+' · '+(s.theme?"":"暂按 ")+s.floor+' 层出发</b><br>'+team+(action?'<div style="color:#fbd482">'+action+'</div>':'')+'</div>'
+}).join("")
+return '<section class="pkc-tr-msg" data-ug-day style="display:block;line-height:1.6"><b>今日路线 · 排入 '+d.steps.length+'/'+res.remainingRuns+' 趟</b>　当地时间 '+clock(d.end)+' 重置'+(d.steps.length?'<br>余下行程预计 '+unit+' '+fmt(d.score)+' · 可用 '+fmt(d.balance)+' 碎片 · 预计刷新花费 '+fmt(d.cost)+' 碎片':'')+
+'<div class="pkc-tr-hint">时间为预计出发与返回，按到点领取计算。每次刷新影响全部空槽，含锁定和忽略槽。后续按当时刷新价格查表，未列出的情况保留。待定主题用平均收益和最常选起始层。每次刷新或出发后请以新方案为准，不会自动消费。</div>'+rows+(d.reason?'<div>未排入 '+(res.remainingRuns-d.steps.length)+' 趟 · '+esc(d.reason)+'</div>':'')+'</section>'
+}
 function ugContextKey(root,save){
 if(!root||!save)return""
 const price=root.querySelector("[data-ug-themes] b")?.textContent||""
-return JSON.stringify([price,save.under?.day,save.under?.rr,collectUgIdleBaysFromDom(root,save).map(b=>[b.bay,b.themeKey])])
+return JSON.stringify([price,core.readUndergroundQuotaState(save).todayKey,ugAvailableShards(root)??save.items?.["event-shard"],save.under?.sent,save.under?.next,(save.under?.slots||[]).map(s=>[s?.bay,s?.end,s?.theme]),save.under?.day,save.under?.rr,collectUgIdleBaysFromDom(root,save).map(b=>[b.bay,b.themeKey])])
 }
 function resetChangedThemes(root,save){
 const key=ugContextKey(root,save)
@@ -21077,13 +21337,13 @@ if(!r)return ["max_depth","total_value"].includes(res.strategy)?'<div class="pkc
 const button=root.querySelector("[data-ug-themes]")
 const livePrice=Number(button?.querySelector("b")?.textContent?.replace(/\D/g,""))
 if(!button||livePrice!==r.cost)return '<div class="pkc-tr-msg">刷新价格已变化，请重新规划。</div>'
-const unit=core.UG_LABELS[res.strategy]
+const unit=res.strategy==="total_value"?"等值碎片":core.UG_LABELS[res.strategy]
 const fmt=n=>n.toLocaleString("zh-CN",{maximumFractionDigits:2})
 const sign=n=>(n>0?"+":"")+fmt(n)
 const keep=r.keep.length?"队伍 "+r.keep.join("、")+" 当前主题较好，可先出发再重新评估。":""
-const action=button.disabled?"暂不可刷新":r.worth?"可考虑刷新":"建议保留"
+const action="本轮刷新对照"
 const picks=r.picks.map(p=>"队伍 "+(p.bay+1)+" 可留意「"+esc(p.name)+"」")
-return `<div class="pkc-tr-msg"><b>${action}</b> · 换一次全部空闲主题花 ${r.cost} 碎片 · ${unit}期望 ${fmt(r.before)} → ${fmt(r.after)}（未扣费） · 扣费后碎片变化 ${sign(r.shardDelta)}${picks.length?"<br>"+picks.join("，"):""}<br>${keep}按本轮阵容和起始层估算，目标收益提升超过 3% 才建议刷新。碎片已扣刷新费，金币和晶洞不折算碎片。</div>`
+return `<div class="pkc-tr-msg"><b>${action}</b> · 换一次全部空闲主题花 ${r.cost} 碎片 · ${unit}期望 ${fmt(r.before)} → ${fmt(r.after)}（未扣费） · 扣费后碎片变化 ${sign(r.shardDelta)}${picks.length?"<br>"+picks.join("，"):""}<br>${keep}按当前阵容和起始层估算，刷新时机见今日路线。碎片已扣刷新费，金币和晶洞不折算碎片。</div>`
 }
 function ensureUgPlannerPanel(){const ugRoot=documentRef.getElementById("ug-root")
 const expPage=ugRoot?.querySelector(".ug-pg-exp")
@@ -21229,7 +21489,7 @@ targetWindow.localStorage?.setItem?.(PRE_STORAGE_KEY,JSON.stringify(list))
 }catch{}
 }
 function buildUgPlanPayload(saveState,idleBays){
-const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:bridge.getMainGameData(),idleBays,strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()})
+const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:bridge.getMainGameData(),idleBays,shards:ugAvailableShards(documentRef.getElementById("ug-root")),strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()})
 return req&&{ugPlanReq:req,moveNamesZh:catalog.move_names_zh||{}}
 }
 function buildStagePayload(kind,spec,saveState){
@@ -21254,6 +21514,7 @@ if(documentRef.getElementById("evt-pick")?.classList?.contains("open")&&!evtColl
 if(isTowerScreenActive()&&!towerCollapsed&&selectedTowerSpec&&!stateMap.tower.result)jobs.push({id:"now:tower",now:true,make:()=>buildStagePayload("tower",selectedTowerSpec,saveState)})
 for(const item of readPre()){
 if(item.kind==="ug_plan"){
+if(!ugScreenShowing()||ugPlanCollapsed||ugPlanState.result)continue
 const running=new Set((Array.isArray(saveState?.under?.slots)?saveState.under.slots:[]).filter(Boolean).map(s=>Number(s.bay)))
 const bays=(item.bays||[]).filter(b=>!running.has(b))
 if(bays.length)jobs.push({id:item.id,ug:true,make:()=>{
@@ -21291,7 +21552,7 @@ if(!ugRoot||!saveState)return
 resetChangedThemes(ugRoot,saveState)
 const idleBays=collectUgIdleBaysFromDom(ugRoot,saveState)
 const gameData=bridge.getMainGameData()
-const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:gameData,idleBays,strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()
+const req=core.buildUndergroundPlannerRequest(catalog,saveState,{gd:gameData,idleBays,shards:ugAvailableShards(documentRef.getElementById("ug-root")),strategy:ugPlanStrategy,searchDepth:ugPlanDepth,includeFriendLent:ugPlanIncludeFriends,ignoredBays:[...ugPlanIgnoredBays],lockedBays:[...ugPlanLockedBays],friendOffers:readLiveFriendOffers(),isNight:readIsNightFlag()
 })
 if(!req)return
 rememberPre({kind:"ug_plan",bays:[...new Set([...(readPre().find(x=>x.kind==="ug_plan")?.bays||[]),...idleBays.map(b=>b.bay)])].sort()})
@@ -21567,7 +21828,7 @@ contentEl.innerHTML=`<div class="pkc-tr-prog"><div class="pkc-tr-prog-row"><span
 return
 }
 if(ugPlanState.error){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-msg is-warn">${esc(ugPlanState.error)}</div><div class="pkc-tr-standby"><span class="pkc-tr-hint">请检查筛选或槽位设置后重新尝试。</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button>`}</div>`
-}else if(!res){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"有空闲槽位和剩余次数时会自动规划。":"勾选上方忽略/锁定槽位与策略后，点击按钮按当前空闲槽与剩余次数生成方案。"}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button>`}</div>`
+}else if(!res){contentEl.innerHTML=`${msgHtml}<div class="pkc-tr-standby"><span class="pkc-tr-hint">${turboOn()?"有剩余次数时会自动规划全天路线。":"选择目标后点击规划，按剩余次数和可用碎片安排今日路线。"}</span>${turboOn()?"":`<button type="button" class="pkc-tr-btn is-primary" data-ugp-trigger-run="1">▶ 开始统筹规划</button>`}</div>`
 }else{const nowMs=Date.now()
 const gameData=bridge.getMainGameData()
 const kalosUnlocked=saveState?core.isKalosUnlocked(saveState,catalog):true
@@ -21583,7 +21844,7 @@ aggLoot.totalGeodes +=s.totalGeodes
 aggLoot.legendGeodes +=s.legendGeodes
 aggLoot.megaGeodes +=s.megaGeodes
 }
-const summaryHtml=`<div class="pkc-tr-metrics"><span>策略 <b>${core.UG_LABELS[res.strategy]}</b></span><span>预计金币 <b>${Math.round(aggLoot.money).toLocaleString()}</b></span><span>预计合计碎片 <b>${aggLoot.shards.toFixed(1)}</b></span><span>晶洞 <b>${esc(core.formatUndergroundGeodeBreakdownZh(aggLoot))}</b></span><span>神奇糖果 <b>${aggLoot.rareCandy.toFixed(2)}</b></span>${res.reservedCarryCount>0?`<span>已为后续趟次预留 <b>${res.reservedCarryCount}</b> 只主力</span>`:""}<button type="button" class="pkc-tr-btn is-apply" id="pkc-ugp-apply"${ugPlanState.applying||ugPlanState.settingsDirty?" disabled":""}>一键填入空闲槽（并切换建议出发层）</button></div>`
+const summaryHtml=`<div class="pkc-tr-metrics"><span>本轮保留主题 · <b>${core.UG_LABELS[res.strategy]}</b></span><span>预计金币 <b>${Math.round(aggLoot.money).toLocaleString()}</b></span><span>预计合计碎片 <b>${aggLoot.shards.toFixed(1)}</b></span><span>晶洞 <b>${esc(core.formatUndergroundGeodeBreakdownZh(aggLoot))}</b></span><span>神奇糖果 <b>${aggLoot.rareCandy.toFixed(2)}</b></span>${res.reservedCarryCount>0?`<span>已为后续趟次预留 <b>${res.reservedCarryCount}</b> 只主力</span>`:""}<button type="button" class="pkc-tr-btn is-apply" id="pkc-ugp-apply"${ugPlanState.applying||ugPlanState.settingsDirty?" disabled":""}>一键填入空闲槽（并切换建议出发层）</button></div>`
 const baysHtml=(res.bays||[])
 .map(b=>{if(b.status==="ignored"||b.ignored){return`<div class="pkc-ug-plan-bay is-ignored"><div class="pkc-ug-plan-bay-hd"><b>队伍 ${b.bay + 1} · ${esc(b.themeNameZh)}</b><span class="pkc-tr-tag is-unequip">已忽略</span></div></div>`
 }
@@ -21604,7 +21865,7 @@ return`<div class="pkc-tr-card-wrap"><div class="pkc-tr-card is-readonly"><div c
 return`<div class="pkc-ug-plan-bay"><div class="pkc-ug-plan-bay-hd"><b>队伍 ${b.bay + 1} · ${esc(b.themeNameZh)}</b>${hdRight}</div>${metaHtml}${cards?`<div class="pkc-tr-cards">${cards}</div>`:""}</div>`
 })
 .join("")
-contentEl.innerHTML=`${dirtyHtml}${summaryHtml}${ugPlanState.settingsDirty?"":ugRollHint(res,ugRoot)}${msgHtml}<div class="pkc-ug-plan-bays">${baysHtml||`<div class="pkc-tr-hint">当前无空闲槽位可规划。</div>`}</div>`
+contentEl.innerHTML=`${dirtyHtml}${ugPlanState.settingsDirty?"":ugDayHtml(res,ugRoot)}${res.bays.length?summaryHtml:""}${ugPlanState.settingsDirty?"":ugRollHint(res,ugRoot)}${msgHtml}<div class="pkc-ug-plan-bays">${baysHtml||`<div class="pkc-tr-hint">当前无空闲槽位可规划。</div>`}</div>`
 for(const img of contentEl.querySelectorAll("img.pkc-tr-spr")){img.addEventListener("error",()=>{if(img.dataset.fb&&img.src!==img.dataset.fb)img.src=img.dataset.fb
 })
 }
@@ -34032,7 +34293,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.3.0 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.4.0 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>
