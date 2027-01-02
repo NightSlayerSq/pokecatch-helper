@@ -732,3 +732,72 @@ test("最后两只自有成员可搭配一位好友，不预支将来掉落的�
   assert.equal(r.dayPlan.cost,0)
   assert.deepEqual(core.planUndergroundExpeditions(gd,req).dayPlan,r.dayPlan)
 })
+
+test("垫刀只比较已揭晓且未抓到的今日团战，树果、保底不改变闪传序号",()=>{
+  const day="2027-01-02",now=Date.parse(day+"T12:00:00Z")
+  const file={day,raids:{drawFrom:day,days:{[day]:{kanto:55,johto:158}}}}
+  const S={trainer:{since:123,id:345},bossN:587,adv:{badges:["Maître","Maître Johto"]},
+    raids:{done:{},pity:{}},dayDraw:{day,reg:"kanto"},mons,dex}
+  const scan=()=>snapshot.paddingTargets(S,now,file)
+  assert.deepEqual(scan(),[])
+  S.raids.seen=day
+  const [normal]=scan()
+  assert.equal(normal.bossId,55)
+  assert.equal(normal.rate,.01)
+  assert.equal(snapshot.paddingStop(S,normal,7),null)
+  const next=snapshot.predictShinyLegend(S,true)
+  assert.equal(next.next,595)
+  S.buffs={capture:{key:"razz-berry",until:now+60000}}
+  assert.equal(scan()[0].rate,.0125)
+  assert.deepEqual(snapshot.paddingStop(S,scan()[0],7),{at:1,reason:"捕获树果"})
+  S.buffs.capture.key="golden-razz-berry"
+  assert.equal(scan()[0].rate,.015)
+  assert.equal(snapshot.paddingStop(S,{mode:"legend_elite",rate:.01},7),null)
+  S.buffs.capture.until=now
+  S.raids.pity.kanto={date:day,n:148}
+  assert.equal(snapshot.paddingStop(S,scan()[0],1),null)
+  assert.deepEqual(snapshot.paddingStop(S,scan()[0],7),{at:2,reason:"团战保底"})
+  S.raids.done["kanto|"+day]=now
+  assert.deepEqual(scan(),[])
+  assert.deepEqual(snapshot.predictShinyLegend(S,true),next)
+  S.bossN++
+  assert.equal(snapshot.predictShinyLegend(S,true).remaining,7)
+  S.dayDraw={day,reg:"johto"}
+  assert.deepEqual(scan().map(t=>t.bossId),[158])
+  assert.deepEqual(snapshot.paddingTargets(S,now+86400000,file),[])
+})
+
+test("垫刀筛选传说 V 阶、异色记录、昼夜条件及周二可捕获阶段",()=>{
+  const day="2027-01-05",now=new Date(2027,0,5,12).getTime()
+  const ids=[144,145,146,150,716,717,64901]
+  const S={adv:{unlocked:102,badges:["Maître Kalos","Forêt"]},
+    dex:Object.fromEntries(ids.map(id=>[id,{}])),mons:ids.map(id=>({uid:"m"+id,id,level:100})),
+    elite:{144:{t:5},145:{t:5,r:{t:4}},146:{t:5,cx:{caught:true}},716:{t:5},717:{t:5},
+      71501:{mc:{caught:true},t:3},71502:{mc:{caught:true},t:5,cx:{tries:250}}}}
+  const scan=()=>snapshot.paddingTargets(S,now,{day,mega:{week:day,boss:71501}})
+  assert.deepEqual(scan().map(t=>t.foeId).sort((a,b)=>a-b),[144,716,71502])
+  assert.equal(scan().find(t=>t.foeId===71502).tries,250)
+  S.elite[649]={cx:{caught:true}}
+  S.elite[71502].cx.caught=true
+  assert.deepEqual(scan().map(t=>t.foeId).sort((a,b)=>a-b),[144,716,64901])
+})
+
+test("手动垫刀榜按每次判定的平均回合排序，支持中止且不写存档",async()=>{
+  assert.equal(snapshot.paddingCost(.5,6),12)
+  assert.equal(snapshot.paddingCost(0,5),Infinity)
+  const S={trainer:{since:123,id:345},adv:{unlocked:102},mons,dex,bossN:587}
+  const before=structuredClone(S)
+  const targets=[{mode:"legend_elite",zoneId:144,foeId:144,tier:6},
+    {mode:"raid",region:"kanto",bossId:55,misses:0,rate:.015}]
+  const result=await snapshot.rankPaddingTargets(gd,S,targets,7,async()=>{})
+  assert.equal(result.skipped,0)
+  assert.ok(result.rows.length>=1)
+  for(const [i,r] of result.rows.entries()){
+    if(i)assert.ok(r.cost>=result.rows[i-1].cost)
+    assert.equal(r.cost,r.rounds/r.wr)
+    assert.ok(r.team.length<=(r.target.mode==="raid"?2:6))
+  }
+  assert.equal(result.rows.find(r=>r.target.mode==="raid").stop.at,1)
+  await assert.rejects(snapshot.rankPaddingTargets(gd,S,targets,7,async()=>{throw Error("stop")}),/stop/)
+  assert.deepEqual(S,before)
+})
