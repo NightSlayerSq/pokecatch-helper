@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.4.1
+// @version      3.4.2
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -3188,13 +3188,13 @@ return uncaughtCache
 // 游戏 0.6.41 的 tryCapture 在进入首领捕获判定时先递增 bossN。
 // 普通异色传说是 1% 固定概率，连续四次摇球均通过才成功。其他玩法只共用序号。
 let lastBossPrediction=null
-function predictShinyLegend(S,limit=1){
+function predictShinyLegend(S,includeHits=false){
 const trainer=S?.trainer
 if(trainer?.since==null||trainer.id==null||trainer.since===""||trainer.id==="")return null
 const count=S.bossN??0
 if(!Number.isSafeInteger(count)||count<0||count>Number.MAX_SAFE_INTEGER-4096)return null
 const seed=`${trainer.since}:${trainer.id}`
-const size=limit===100?100:limit===10?10:1
+const size=includeHits?10:1
 // 同一存档只补算末尾。切号、回档或跨过已扫描范围时，从下一次判定重新开始。
 let cache=lastBossPrediction
 if(!cache||cache.seed!==seed||count<cache.count||count>cache.scanned){
@@ -3207,7 +3207,7 @@ cache.result=null
 }
 if(cache.result&&cache.size===size)return cache.result
 const threshold=Math.pow(0.01,0.25)
-const end=Math.min(Number.MAX_SAFE_INTEGER,count+(size===100?32768:4096))
+const end=count+4096
 search:while(cache.hits.length<size&&cache.scanned<end){
 const n=++cache.scanned
 for(let j=0;j<4;j++)if(casinoFixedRoll(seed,"bosscatch",n,j)>=threshold)continue search
@@ -3963,7 +3963,7 @@ return catRank||rank[a.state] - rank[b.state]||(b.activeNow?1:0) - (a.activeNow?
 }
 return{hasSave,minuteBucket:Math.floor(nowMs / 60000),env:{phase,moon,season,lowTide},
 timeZoneLabel:wantCond?eventTimeZoneLabel(nowMs):"",
-shinyLegend:needHud&&hudSection==="tab-peek"?predictShinyLegend(saveState,options.peekLimit===100?100:10):null,formState:wantForms
+shinyLegend:needHud&&hudSection==="tab-peek"?predictShinyLegend(saveState,true):null,formState:wantForms
 ?{hasSave,dexIds:Object.keys(ctx.dexObj||{})
 .filter(k=>ctx.dexObj[k])
 .map(Number),ownedIds:[...ctx.ownedIds],zoneDoors:{...(ctx.zoneDoors||{})},badges:Array.isArray(ctx.adv?.badges)?[...ctx.adv.badges]:[],spikyPred:computeSpikyPichuPred(saveState,ctx,hasSave)
@@ -34298,9 +34298,7 @@ shadowRoot.innerHTML=`
 .pkc-peek{align-items:stretch;text-align:left;gap:12px;padding:16px;overflow:auto}
 .pkc-peek>*{flex:none}
 .pkc-peek [hidden]{display:none}
-.pkc-peek-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;color:var(--muted);font-size:12px}
-#pkc-peek-toggle{font:inherit;color:var(--gold);border:1px solid var(--border);background:var(--surface-row);padding:5px 9px;border-radius:6px;cursor:pointer}
-#pkc-peek-toggle:hover{border-color:var(--gold)}
+#pkc-peek-summary{color:var(--muted);font-size:12px}
 .pkc-peek-grid{font-size:12px;font-variant-numeric:tabular-nums;border:1px solid var(--border);border-radius:7px;margin-top:8px}
 .pkc-peek-grid [role=row]{display:grid;grid-template-columns:1fr 1.7fr 1.4fr 1.2fr;align-items:center;gap:3px;text-align:center;padding:6px 2px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
 .pkc-peek-grid [role=row]:last-child{border:0}
@@ -34317,7 +34315,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.4.1 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.4.2 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>
@@ -34365,10 +34363,7 @@ tab.id==="tab-switches"
   </div>
   <div class="pkc-tz-note">${escHtml(PKC_CORE_DATA_AND_SNAPSHOT.SHINY_LEGEND_NOTE)}</div>
   <div id="pkc-peek-results" hidden>
-    <div class="pkc-peek-bar">
-      <span id="pkc-peek-summary"></span>
-      <button type="button" id="pkc-peek-toggle" aria-controls="pkc-peek-grid" aria-expanded="false">展开至 100 次</button>
-    </div>
+    <div id="pkc-peek-summary"></div>
     <div class="pkc-peek-key">距当前包含命中当次。<b>◆ 短间隔</b> 表示与上次命中相隔 10 次判定以内。</div>
     <div class="pkc-peek-grid" id="pkc-peek-grid" role="table" aria-label="未来闪光传说命中预测"></div>
   </div>
@@ -35018,15 +35013,7 @@ selectTab(tabButtons[nextIndex].id,true)
 })
 }
 const emptyRow=(colSpan,messageText)=>`<tr><td class="empty-cell" colspan="${colSpan}">${escHtml(messageText)}</td></tr>`
-let peekExpanded=false
 let lastPeekPrediction=null
-const peekToggle=getById("pkc-peek-toggle")
-peekToggle.addEventListener("click",()=>{
-peekExpanded=!peekExpanded
-peekToggle.setAttribute("aria-expanded",String(peekExpanded))
-peekToggle.textContent=peekExpanded?"收起至 10 次":"展开至 100 次"
-readSync(true)
-})
 function renderPeekList(pred){
 if(pred===lastPeekPrediction)return
 lastPeekPrediction=pred
@@ -35610,16 +35597,15 @@ lastSyncNeedCasino=needCasino
 lastSyncCasinoGen=casinoDomGeneration
 lastSyncCasinoReserve=currentReserve
 lastSyncHadI18n=hasI18nNow
-const peekLimit=peekExpanded?100:10
 const boundComputeCasinoPlan=(saveArg,ctxArg,hasArg)=>computeCasinoPlan(saveArg,ctxArg,hasArg,{reserveMoney:currentReserve})
 if(!saveObj){worldMapLoopTagController?.sync?.(null)
 tastePanelController?.sync?.(null)
-render(computeSnapshot(null,nowMs,{needHud,hudSection,needCasino,peekLimit,computeCasinoPlan:boundComputeCasinoPlan}),force)
+render(computeSnapshot(null,nowMs,{needHud,hudSection,needCasino,computeCasinoPlan:boundComputeCasinoPlan}),force)
 return{rawChanged:sourceChanged,minChanged:minuteChanged}
 }
 worldMapLoopTagController?.sync?.(saveObj)
 tastePanelController?.sync?.(getLatestParsedSave()||saveObj)
-render(computeSnapshot(saveObj,nowMs,{needHud,hudSection,needCasino,peekLimit,computeCasinoPlan:boundComputeCasinoPlan}),force)
+render(computeSnapshot(saveObj,nowMs,{needHud,hudSection,needCasino,computeCasinoPlan:boundComputeCasinoPlan}),force)
 return{rawChanged:sourceChanged,minChanged:minuteChanged}
 }
 function sync(rawSave,force=false){const rawText=rawSave||""
