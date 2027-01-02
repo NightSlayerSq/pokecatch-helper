@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke'Catch Assistant（泥潭版）
 // @namespace    https://github.com/NightSlayerSq/pokecatch-helper
-// @version      3.4.0
+// @version      3.4.1
 // @author       sq
 // @description  基于「Poke'Catch辅助工具」2.36.3 修改；电脑上可以另装加速拓展
 // @license      MIT
@@ -3188,25 +3188,37 @@ return uncaughtCache
 // 游戏 0.6.41 的 tryCapture 在进入首领捕获判定时先递增 bossN。
 // 普通异色传说是 1% 固定概率，连续四次摇球均通过才成功。其他玩法只共用序号。
 let lastBossPrediction=null
-function predictShinyLegend(S){
+function predictShinyLegend(S,limit=1){
 const trainer=S?.trainer
 if(trainer?.since==null||trainer.id==null||trainer.since===""||trainer.id==="")return null
 const count=S.bossN??0
 if(!Number.isSafeInteger(count)||count<0||count>Number.MAX_SAFE_INTEGER-4096)return null
 const seed=`${trainer.since}:${trainer.id}`
-const prev=lastBossPrediction
-if(prev?.seed===seed&&prev.count===count)return prev.result
-let next=prev?.seed===seed&&prev.count<count&&prev.next>count?prev.next:0
-if(!next){
+const size=limit===100?100:limit===10?10:1
+// 同一存档只补算末尾。切号、回档或跨过已扫描范围时，从下一次判定重新开始。
+let cache=lastBossPrediction
+if(!cache||cache.seed!==seed||count<cache.count||count>cache.scanned){
+cache=lastBossPrediction={seed,count,scanned:count,hits:[]}
+}
+if(cache.count!==count){
+cache.count=count
+cache.hits=cache.hits.filter(n=>n>count)
+cache.result=null
+}
+if(cache.result&&cache.size===size)return cache.result
 const threshold=Math.pow(0.01,0.25)
-search:for(let n=count+1;n<=count+4096;n++){
+const end=Math.min(Number.MAX_SAFE_INTEGER,count+(size===100?32768:4096))
+search:while(cache.hits.length<size&&cache.scanned<end){
+const n=++cache.scanned
 for(let j=0;j<4;j++)if(casinoFixedRoll(seed,"bosscatch",n,j)>=threshold)continue search
-next=n
-break
+cache.hits.push(n)
 }
-}
-const result=next?{count,next,remaining:next-count}:null
-lastBossPrediction={seed,count,next,result}
+const next=cache.hits[0]
+if(!next)return null
+cache.size=size
+const result={count,next,remaining:next-count}
+if(size>1)result.hits=cache.hits.slice(0,size)
+cache.result=result
 return result
 }
 function shinyLegendHint(pred){
@@ -3951,7 +3963,7 @@ return catRank||rank[a.state] - rank[b.state]||(b.activeNow?1:0) - (a.activeNow?
 }
 return{hasSave,minuteBucket:Math.floor(nowMs / 60000),env:{phase,moon,season,lowTide},
 timeZoneLabel:wantCond?eventTimeZoneLabel(nowMs):"",
-shinyLegend:needHud&&hudSection==="tab-peek"?predictShinyLegend(saveState):null,formState:wantForms
+shinyLegend:needHud&&hudSection==="tab-peek"?predictShinyLegend(saveState,options.peekLimit===100?100:10):null,formState:wantForms
 ?{hasSave,dexIds:Object.keys(ctx.dexObj||{})
 .filter(k=>ctx.dexObj[k])
 .map(Number),ownedIds:[...ctx.ownedIds],zoneDoors:{...(ctx.zoneDoors||{})},badges:Array.isArray(ctx.adv?.badges)?[...ctx.adv.badges]:[],spikyPred:computeSpikyPichuPred(saveState,ctx,hasSave)
@@ -34284,6 +34296,18 @@ const mapControlMutex=typeof PKC_SHARED_MODS!=="undefined"&&PKC_SHARED_MODS?.tea
 shadowRoot.innerHTML=`
       <style>${STYLES}
 .pkc-peek{align-items:stretch;text-align:left;gap:12px;padding:16px;overflow:auto}
+.pkc-peek>*{flex:none}
+.pkc-peek [hidden]{display:none}
+.pkc-peek-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;color:var(--muted);font-size:12px}
+#pkc-peek-toggle{font:inherit;color:var(--gold);border:1px solid var(--border);background:var(--surface-row);padding:5px 9px;border-radius:6px;cursor:pointer}
+#pkc-peek-toggle:hover{border-color:var(--gold)}
+.pkc-peek-grid{font-size:12px;font-variant-numeric:tabular-nums;border:1px solid var(--border);border-radius:7px;margin-top:8px}
+.pkc-peek-grid [role=row]{display:grid;grid-template-columns:1fr 1.7fr 1.4fr 1.2fr;align-items:center;gap:3px;text-align:center;padding:6px 2px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.pkc-peek-grid [role=row]:last-child{border:0}
+.pkc-peek-grid [role=row]:first-child{position:sticky;top:0;background:#20273b;color:#cbd5e8}
+.pkc-peek-grid .is-close{color:var(--ok);background:rgba(92,214,157,.08);font-weight:600}
+.pkc-peek-key{font-size:11px;color:var(--muted);line-height:1.6;margin-top:6px}
+.pkc-peek-key b{color:var(--ok)}
 .pkc-peek h3{margin:0;font-size:14px}
 .pkc-peek h3 span{margin-left:6px;color:var(--muted);font-size:11px;font-weight:500}
 .pkc-peek strong{display:block;color:var(--gold);font-size:19px;margin-bottom:4px}
@@ -34293,7 +34317,7 @@ shadowRoot.innerHTML=`
       <div class="hud-backdrop" id="hud-backdrop" aria-hidden="true">
       <section class="hud-shell" id="hud-shell" aria-label="Poke'Catch Assistant（泥潭版）" aria-hidden="true">
         <header class="hud-head" id="hud-drag-handle">
-          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.4.0 · 作者 sq</small></div>
+          <div class="head-title">Poke'Catch Assistant（泥潭版）<small style="margin-left:8px;font-size:11px;font-weight:500;opacity:.65">3.4.1 · 作者 sq</small></div>
           <div class="head-actions">
             <div class="head-tools">
               <button type="button" class="icon-btn" id="btn-polish-badges" title="点击后模拟手速逐一擦亮所有未满光泽的已获徽章；擦拭期间再次点击可立即停止。">擦拭全部徽章</button>
@@ -34340,6 +34364,14 @@ tab.id==="tab-switches"
     <div id="pkc-peek-hint"></div>
   </div>
   <div class="pkc-tz-note">${escHtml(PKC_CORE_DATA_AND_SNAPSHOT.SHINY_LEGEND_NOTE)}</div>
+  <div id="pkc-peek-results" hidden>
+    <div class="pkc-peek-bar">
+      <span id="pkc-peek-summary"></span>
+      <button type="button" id="pkc-peek-toggle" aria-controls="pkc-peek-grid" aria-expanded="false">展开至 100 次</button>
+    </div>
+    <div class="pkc-peek-key">距当前包含命中当次。<b>◆ 短间隔</b> 表示与上次命中相隔 10 次判定以内。</div>
+    <div class="pkc-peek-grid" id="pkc-peek-grid" role="table" aria-label="未来闪光传说命中预测"></div>
+  </div>
 </section>`
 :tab.id==="tab-cond"
 ?`<div class="pkc-tz-note" id="cond-tz-note"></div><div class="pkc-subtabs" id="cond-subtabs" role="tablist" aria-label="事件分类">${COND_SUBTABS.map(subTab=>`<button type="button" class="pkc-subtab${subTab.id===prefs.condSubTab?" is-on":""}" role="tab" aria-selected="${subTab.id===prefs.condSubTab}" data-cond-subtab="${subTab.id}">${escHtml(subTab.label)}</button>`).join("")}</div>${buildTableShell(tab.id,tab.caption,tab.headers)}`
@@ -34986,6 +35018,30 @@ selectTab(tabButtons[nextIndex].id,true)
 })
 }
 const emptyRow=(colSpan,messageText)=>`<tr><td class="empty-cell" colspan="${colSpan}">${escHtml(messageText)}</td></tr>`
+let peekExpanded=false
+let lastPeekPrediction=null
+const peekToggle=getById("pkc-peek-toggle")
+peekToggle.addEventListener("click",()=>{
+peekExpanded=!peekExpanded
+peekToggle.setAttribute("aria-expanded",String(peekExpanded))
+peekToggle.textContent=peekExpanded?"收起至 10 次":"展开至 100 次"
+readSync(true)
+})
+function renderPeekList(pred){
+if(pred===lastPeekPrediction)return
+lastPeekPrediction=pred
+const results=getById("pkc-peek-results")
+const grid=getById("pkc-peek-grid")
+results.hidden=!pred?.hits?.length
+if(results.hidden){grid.replaceChildren();return}
+getById("pkc-peek-summary").textContent=`当前序号 ${pred.count} · 未来 ${pred.hits.length} 次`
+const rows=pred.hits.map((n,i)=>{
+const gap=i?n-pred.hits[i-1]:null
+const close=gap!=null&&gap<=10
+return `<div role="row"${close?' class="is-close"':""}><span role="cell">${i+1}</span><span role="cell">${n}</span><span role="cell">${n-pred.count}</span><span role="cell">${close?"◆ ":""}${gap??"—"}</span></div>`
+})
+grid.innerHTML='<div role="row"><span role="columnheader">命中</span><span role="columnheader">捕获序号</span><span role="columnheader">距当前</span><span role="columnheader">间隔</span></div>'+rows.join("")
+}
 let lastCondKey=""
 let lastMegaToolbarKey=""
 let lastMegaKey=""
@@ -35278,6 +35334,7 @@ updateTopbarMegaRaid(snapshot.topbarMegaRaid)
 const activeTab=prefs.activeTab||"tab-switches"
 if(isPanelOpen&&activeTab==="tab-peek"){
 const pred=snapshot.shinyLegend
+renderPeekList(pred)
 const count=getById("pkc-peek-count")
 const hint=getById("pkc-peek-hint")
 const label=!pred?(snapshot.hasSave?"暂时无法预测":"等待游戏存档"):pred.remaining===1?"预计下次命中":`预计第 ${pred.remaining} 次命中`
@@ -35534,7 +35591,7 @@ if(nd.roamer)nodeRoamSig +=`${i}:${nd.roamer},`
 }
 const roamSig=`${roamCaughtLen}:${roamAtSig}:${advNodesHash}:${nodeRoamSig}`
 const extraSig=`${saveObj.wb?.week||saveObj.wb?.caught?1:0}:${saveObj.under?.floor||saveObj.under?.mons?.length||0}:${saveObj.tower?.best||saveObj.tower?.floor||0}:${saveObj.candy||0}:${casinoSig}:${flSig}:${saveObj.raids?1:0}:${saveObj.npcTrades?Object.keys(saveObj.npcTrades).length:0}`
-return`${saveObj.bossN??0}|${saveObj.lastTick||0}|${saveObj.money||0}|${saveObj.coins||0}|${monHash}|${dexCount}:${dexShiny}|${megaSig}:${zoneDoorCount}|${saveObj.pension?.mons?.length||0}|${saveObj.pension?.eggs?.length||0}|${adv.chapter?? -1}|${adv.unlocked?? -1}|${adv.node?? -1}|${adv.loop?1:0}|${adv.badges?.length||0}|${giftCount}:${questFromKeys}:${paidLeaderCount}:${buffCount}|${advModeSig}|${extraSig}|${st.caught||0}|${st.evolutions||0}|${st.hatched||0}|${st.trades||0}|${itemCount}:${itemSum}|${Array.isArray(saveObj.team)?saveObj.team.join(","):""}|${roamSig}`
+return`${saveObj.trainer?.since}:${saveObj.trainer?.id}|${saveObj.bossN??0}|${saveObj.lastTick||0}|${saveObj.money||0}|${saveObj.coins||0}|${monHash}|${dexCount}:${dexShiny}|${megaSig}:${zoneDoorCount}|${saveObj.pension?.mons?.length||0}|${saveObj.pension?.eggs?.length||0}|${adv.chapter?? -1}|${adv.unlocked?? -1}|${adv.node?? -1}|${adv.loop?1:0}|${adv.badges?.length||0}|${giftCount}:${questFromKeys}:${paidLeaderCount}:${buffCount}|${advModeSig}|${extraSig}|${st.caught||0}|${st.evolutions||0}|${st.hatched||0}|${st.trades||0}|${itemCount}:${itemSum}|${Array.isArray(saveObj.team)?saveObj.team.join(","):""}|${roamSig}`
 }
 function applySyncCommon(saveObj,sourceChanged,force){const nowMs=Date.now()
 const currentMinute=Math.floor(nowMs / 60000)
@@ -35553,15 +35610,16 @@ lastSyncNeedCasino=needCasino
 lastSyncCasinoGen=casinoDomGeneration
 lastSyncCasinoReserve=currentReserve
 lastSyncHadI18n=hasI18nNow
+const peekLimit=peekExpanded?100:10
 const boundComputeCasinoPlan=(saveArg,ctxArg,hasArg)=>computeCasinoPlan(saveArg,ctxArg,hasArg,{reserveMoney:currentReserve})
 if(!saveObj){worldMapLoopTagController?.sync?.(null)
 tastePanelController?.sync?.(null)
-render(computeSnapshot(null,nowMs,{needHud,hudSection,needCasino,computeCasinoPlan:boundComputeCasinoPlan}),force)
+render(computeSnapshot(null,nowMs,{needHud,hudSection,needCasino,peekLimit,computeCasinoPlan:boundComputeCasinoPlan}),force)
 return{rawChanged:sourceChanged,minChanged:minuteChanged}
 }
 worldMapLoopTagController?.sync?.(saveObj)
 tastePanelController?.sync?.(getLatestParsedSave()||saveObj)
-render(computeSnapshot(saveObj,nowMs,{needHud,hudSection,needCasino,computeCasinoPlan:boundComputeCasinoPlan}),force)
+render(computeSnapshot(saveObj,nowMs,{needHud,hudSection,needCasino,peekLimit,computeCasinoPlan:boundComputeCasinoPlan}),force)
 return{rawChanged:sourceChanged,minChanged:minuteChanged}
 }
 function sync(rawSave,force=false){const rawText=rawSave||""

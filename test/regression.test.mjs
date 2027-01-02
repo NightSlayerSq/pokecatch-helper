@@ -433,11 +433,40 @@ test("只有打开偷偷看时才计算闪传倒数，团体战保底和循环�
   }
   assert.equal(view("tab-peek",false).shinyLegend,null)
   assert.equal(view("tab-peek").shinyLegend.remaining,2)
+  assert.equal(view("tab-peek").shinyLegend.hits.length,10)
   S.adv.event.loops++
   assert.equal(view("tab-peek").shinyLegend.remaining,2)
   S.bossN++
   assert.equal(view("tab-peek").shinyLegend.remaining,1)
   assert.ok(!/data-pkc-catch-hint|pkc-boss-pred|闪传 ·/.test(script))
+})
+
+test("偷偷看默认十次，可补到百次，消费命中、跨号和回档时重新对齐",()=>{
+  const S={...mapSave,trainer:{since:123,id:345},bossN:32}
+  const view=peekLimit=>snapshot.computeSnapshot(S,noon,{needHud:true,needCasino:false,hudSection:"tab-peek",peekLimit}).shinyLegend
+  // 用 0.6.421 客户端的固定判定函数及虚拟训练家核对。
+  const first=view()
+  assert.deepEqual(first.hits,[34,219,282,421,450,510,595,664,729,776])
+  const expanded=view(100)
+  assert.equal(expanded.hits.length,100)
+  assert.deepEqual(expanded.hits.slice(0,10),first.hits)
+  assert.deepEqual(expanded.hits.slice(12,14),[1023,1027])
+  assert.equal(expanded.hits.at(-1),10235)
+  assert.equal(expanded.hits.filter((n,i,a)=>n-a[i-1]<=10).length,7)
+  assert.equal(view(100),expanded)
+  assert.deepEqual(view(),first)
+  S.bossN=33
+  assert.equal(view().remaining,1)
+  S.bossN=34
+  assert.deepEqual(view(100).hits,[...expanded.hits.slice(1),10257])
+  S.bossN=10235
+  assert.equal(view().next,10257)
+  S.bossN=32
+  assert.deepEqual(view(),first)
+  S.trainer.id="00345"
+  assert.equal(view().next,69)
+  S.trainer=null
+  assert.equal(view(100),null)
 })
 
 function inTimezone(zone,run){
