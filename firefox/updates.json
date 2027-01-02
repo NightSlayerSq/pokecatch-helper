@@ -3,9 +3,9 @@
     "pokecatch-turbo@nightslayersq.github.io": {
       "updates": [
         {
-          "version": "3.2.0",
-          "update_link": "https://github.com/NightSlayerSq/pokecatch-helper/releases/download/firefox/pokecatch-turbo-firefox-3.2.0.xpi",
-          "update_hash": "sha256:7b6654ace52849b65240e8d1a434ed66316fa6291a2e38cb638e5631d7620a40"
+          "version": "3.3.0",
+          "update_link": "https://github.com/NightSlayerSq/pokecatch-helper/releases/download/firefox/pokecatch-turbo-firefox-3.3.0.xpi",
+          "update_hash": "sha256:c28d8ff95aadf67944f47cd973e910e1d43c5a689c798cb51840db81352f7720"
         }
       ]
     }
